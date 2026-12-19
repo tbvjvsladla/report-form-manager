@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" role="img" aria-labelledby="rfm-arch-title rfm-arch-desc">
+  <title id="rfm-arch-title">report-form-manager 2계층 아키텍처와 kami-ko 느슨한 연결</title>
+  <desc id="rfm-arch-desc">Git 추적 범용 레이어와 Git 제외 기업 Culture Layer가 분리되어 있으며, Fail-Closed --form-spec JSON 계약으로 독립 kami-ko와 연결되는 구조</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1,1 L9,5 L1,9 Z" fill="#1B365D"/>
+    </marker>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1,1 L9,5 L1,9 Z" fill="#504e49"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="400" rx="12" fill="#f5f4ed"/>
+
+  <!-- Header -->
+  <text x="36" y="42" font-family="Pretendard, sans-serif" font-size="20" font-weight="700" fill="#141413">report-form-manager 2계층 구조 · kami-ko 느슨한 연결</text>
+  <text x="36" y="66" font-family="Pretendard, sans-serif" font-size="13" fill="#504e49">범용 엔진은 공개 저장소에서 유지보수하고, 기업 자산·지침은 로컬 전용(.gitignore)으로 격리한다</text>
+
+  <!-- Left Zone: Universal Layer (Git Tracked) -->
+  <rect x="36" y="88" width="380" height="278" rx="10" fill="#faf9f5" stroke="#1B365D" stroke-width="1.5"/>
+  <rect x="52" y="102" width="186" height="24" rx="12" fill="#1B365D"/>
+  <text x="145" y="118" text-anchor="middle" font-family="Pretendard, sans-serif" font-size="12" font-weight="600" fill="#faf9f5">Universal Layer (Git 추적)</text>
+
+  <rect x="56" y="140" width="340" height="48" rx="6" fill="#f5f4ed" stroke="#e8e6dc" stroke-width="1.2"/>
+  <text x="70" y="160" font-family="Pretendard, sans-serif" font-size="13" font-weight="600" fill="#141413">2계층 설정 · 슬래시 명령어 5종</text>
+  <text x="70" y="178" font-family="Pretendard, sans-serif" font-size="11" fill="#504e49">user_config · backend_config · commands/rfm-*.md</text>
+
+  <rect x="56" y="198" width="340" height="48" rx="6" fill="#f5f4ed" stroke="#e8e6dc" stroke-width="1.2"/>
+  <text x="70" y="218" font-family="Pretendard, sans-serif" font-size="13" font-weight="600" fill="#141413">Markdown 윤문·보존 게이트 엔진</text>
+  <text x="70" y="236" font-family="Pretendard, sans-serif" font-size="11.5" fill="#504e49">im-not-ai 벤더링 · 구조 마스킹 · 5축 + 수치 롤백 게이트</text>
+
+  <rect x="56" y="256" width="340" height="48" rx="6" fill="#f5f4ed" stroke="#e8e6dc" stroke-width="1.2"/>
+  <text x="70" y="276" font-family="Pretendard, sans-serif" font-size="13" font-weight="600" fill="#141413">Fail-Closed 오버레이 · 발행 게이트</text>
+  <text x="70" y="294" font-family="Pretendard, sans-serif" font-size="11" fill="#504e49">form_overlay · publish_gate · culture/{schema,templates}</text>
+
+  <text x="56" y="348" font-family="Pretendard, sans-serif" font-size="11.5" fill="#504e49">특정 회사명·사내 로고·발행 경로 하드코딩 0건</text>
+
+  <!-- Middle Zone: Private Culture Layer (.gitignore) -->
+  <rect x="444" y="88" width="248" height="278" rx="10" fill="#faf9f5" stroke="#504e49" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <rect x="460" y="102" width="212" height="24" rx="12" fill="#504e49"/>
+  <text x="566" y="118" text-anchor="middle" font-family="Pretendard, sans-serif" font-size="12" font-weight="600" fill="#faf9f5">Culture Layer (.gitignore 제외)</text>
+
+  <rect x="460" y="140" width="216" height="44" rx="6" fill="#f5f4ed" stroke="#e8e6dc" stroke-width="1.2"/>
+  <text x="472" y="159" font-family="Pretendard, sans-serif" font-size="12.5" font-weight="600" fill="#141413">user_config.local.yaml</text>
+  <text x="472" y="176" font-family="Pretendard, sans-serif" font-size="11" fill="#504e49">active_culture: &lt;company_slug&gt;</text>
+
+  <rect x="460" y="194" width="216" height="44" rx="6" fill="#f5f4ed" stroke="#e8e6dc" stroke-width="1.2"/>
+  <text x="472" y="213" font-family="Pretendard, sans-serif" font-size="11.5" font-weight="600" fill="#141413">brand_profile · assets · styles</text>
+  <text x="472" y="230" font-family="Pretendard, sans-serif" font-size="11" fill="#504e49">로고(SVG/PNG) · 색상 · 표지 CSS</text>
+
+  <rect x="460" y="248" width="216" height="44" rx="6" fill="#f5f4ed" stroke="#e8e6dc" stroke-width="1.2"/>
+  <text x="472" y="267" font-family="Pretendard, sans-serif" font-size="12.5" font-weight="600" fill="#141413">domain_lexicon.json</text>
+  <text x="472" y="284" font-family="Pretendard, sans-serif" font-size="11" fill="#504e49">confirmed 자동교정 · uncertain 플래그</text>
+
+  <rect x="460" y="302" width="216" height="44" rx="6" fill="#f5f4ed" stroke="#e8e6dc" stroke-width="1.2"/>
+  <text x="472" y="321" font-family="Pretendard, sans-serif" font-size="11.5" font-weight="600" fill="#141413">guidelines · publish_policy</text>
+  <text x="472" y="338" font-family="Pretendard, sans-serif" font-size="11" fill="#504e49">사내 문체·표지 지침 · 최종 발행 경로</text>
+
+  <!-- Right Zone: Standalone kami-ko -->
+  <rect x="742" y="138" width="182" height="178" rx="10" fill="#faf9f5" stroke="#1B365D" stroke-width="1.8"/>
+  <text x="833" y="168" text-anchor="middle" font-family="Pretendard, sans-serif" font-size="15" font-weight="700" fill="#1B365D">kami-ko</text>
+  <text x="833" y="188" text-anchor="middle" font-family="Pretendard, sans-serif" font-size="11.5" fill="#504e49">독립 렌더링 엔진</text>
+  <line x1="762" y1="202" x2="904" y2="202" stroke="#e8e6dc" stroke-width="1.2"/>
+  <text x="833" y="224" text-anchor="middle" font-family="Pretendard, sans-serif" font-size="12" fill="#141413">단독 실행: 기존과 100% 동일</text>
+  <text x="833" y="248" text-anchor="middle" font-family="Pretendard, sans-serif" font-size="12" font-weight="600" fill="#1B365D">--form-spec 수신 시</text>
+  <text x="833" y="268" text-anchor="middle" font-family="Pretendard, sans-serif" font-size="11.5" fill="#504e49">표지·로고·헤더/푸터</text>
+  <text x="833" y="286" text-anchor="middle" font-family="Pretendard, sans-serif" font-size="11.5" fill="#504e49">PDF · HTML · DOCX 출력</text>
+
+  <!-- Connectors -->
+  <line x1="416" y1="227" x2="442" y2="227" stroke="#504e49" stroke-width="1.8" marker-end="url(#arrow-muted)"/>
+  <line x1="692" y1="227" x2="739" y2="227" stroke="#1B365D" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="695" y="198" width="44" height="20" rx="4" fill="#f5f4ed"/>
+  <text x="717" y="212" text-anchor="middle" font-family="Pretendard, sans-serif" font-size="10.5" font-weight="600" fill="#1B365D">JSON</text>
+</svg>

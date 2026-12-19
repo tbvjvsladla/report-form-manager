@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "target_dir": "REPORTS_FINAL",
+  "draft_dir": "REPORTS_DRAFT",
+  "gates": {
+    "require_brand_applied": true,
+    "require_deliver_ready": true,
+    "require_zero_unresolved_aborts": true,
+    "require_user_approval": true
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PublishPolicy",
+  "type": "object",
+  "required": ["schema_version", "target_dir", "gates"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "target_dir": {"type": "string", "minLength": 1},
+    "draft_dir": {"type": "string"},
+    "gates": {
+      "type": "object",
+      "required": ["require_brand_applied", "require_deliver_ready", "require_zero_unresolved_aborts", "require_user_approval"],
+      "properties": {
+        "require_brand_applied": {"type": "boolean"},
+        "require_deliver_ready": {"type": "boolean"},
+        "require_zero_unresolved_aborts": {"type": "boolean"},
+        "require_user_approval": {"type": "boolean"}
+      }
+    }
+  }
+}

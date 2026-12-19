@@ -1,0 +1,15 @@
+# Private company / project Culture Layer content (never tracked or exported)
+culture/local/*
+!culture/local/.gitkeep
+**/*.local.json
+**/*.local.yaml
+
+# Python / temp / generated outputs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+temp/
+_workspace/
+dist/
+build/

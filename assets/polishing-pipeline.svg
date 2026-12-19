@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 280" role="img" aria-labelledby="rfm-pipe-title rfm-pipe-desc">
+  <title id="rfm-pipe-title">report-form-manager 3단계 윤문 및 4대 발행 게이트 파이프라인</title>
+  <desc id="rfm-pipe-desc">rfm.py prepare로 구조 마스킹과 진단 브리프를 만들고, 호스트 LLM이 윤문한 뒤, rfm.py polish에서 용어·보존 게이트·언마스킹을 거쳐 kami-ko와 publish-check로 최종 발행하는 흐름</desc>
+  <defs>
+    <marker id="p-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1,1 L9,5 L1,9 Z" fill="#1B365D"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="280" rx="12" fill="#f5f4ed"/>
+
+  <text x="32" y="38" font-family="Pretendard, sans-serif" font-size="19" font-weight="700" fill="#141413">Markdown 윤문 · 보존 게이트 · Fail-Closed 발행 파이프라인</text>
+  <text x="32" y="60" font-family="Pretendard, sans-serif" font-size="12.5" fill="#504e49">표·코드·수식·kami-visual 블록은 바이트 단위로 보호하고, 수치·양태 위반 문단은 원문으로 안전 롤백한다</text>
+
+  <!-- Step 1 -->
+  <rect x="32" y="84" width="196" height="162" rx="8" fill="#faf9f5" stroke="#1B365D" stroke-width="1.5"/>
+  <text x="48" y="108" font-family="Pretendard, sans-serif" font-size="11.5" font-weight="700" fill="#1B365D">STEP 1 · PREPARE</text>
+  <text x="48" y="130" font-family="Pretendard, sans-serif" font-size="14" font-weight="700" fill="#141413">rfm.py prepare</text>
+  <line x1="48" y1="142" x2="212" y2="142" stroke="#e8e6dc" stroke-width="1"/>
+  <text x="48" y="162" font-family="Pretendard, sans-serif" font-size="11.5" fill="#504e49">• 표·코드·수식 마스킹</text>
+  <text x="48" y="182" font-family="Pretendard, sans-serif" font-size="11.5" fill="#504e49">• im-not-ai 진단·경로 판정</text>
+  <text x="48" y="202" font-family="Pretendard, sans-serif" font-size="11.5" fill="#504e49">• report_guidelines 자동 주입</text>
+  <text x="48" y="226" font-family="Pretendard, sans-serif" font-size="11" font-weight="600" fill="#1B365D">→ polish_brief.md</text>
+
+  <!-- Step 2 -->
+  <rect x="264" y="84" width="196" height="162" rx="8" fill="#faf9f5" stroke="#1B365D" stroke-width="1.5"/>
+  <text x="280" y="108" font-family="Pretendard, sans-serif" font-size="11.5" font-weight="700" fill="#1B365D">STEP 2 · REWRITE</text>
+  <text x="280" y="130" font-family="Pretendard, sans-serif" font-size="14" font-weight="700" fill="#141413">호스트 LLM 윤문</text>
+  <line x1="280" y1="142" x2="444" y2="142" stroke="#e8e6dc" stroke-width="1"/>
+  <text x="280" y="162" font-family="Pretendard, sans-serif" font-size="11" fill="#504e49">• Claude / Codex / agy / Hermes</text>
+  <text x="280" y="182" font-family="Pretendard, sans-serif" font-size="11.5" fill="#504e49">• 프리셋 강도 + 문체 프로필</text>
+  <text x="280" y="202" font-family="Pretendard, sans-serif" font-size="11.5" fill="#504e49">• 마스크 토큰·수치 100% 유지</text>
+  <text x="280" y="226" font-family="Pretendard, sans-serif" font-size="11" font-weight="600" fill="#1B365D">→ candidate_masked.md</text>
+
+  <!-- Step 3 -->
+  <rect x="496" y="84" width="204" height="162" rx="8" fill="#faf9f5" stroke="#1B365D" stroke-width="1.5"/>
+  <text x="512" y="108" font-family="Pretendard, sans-serif" font-size="11.5" font-weight="700" fill="#1B365D">STEP 3 · VERIFY GATE</text>
+  <text x="512" y="130" font-family="Pretendard, sans-serif" font-size="14" font-weight="700" fill="#141413">rfm.py polish</text>
+  <line x1="512" y1="142" x2="684" y2="142" stroke="#e8e6dc" stroke-width="1"/>
+  <text x="512" y="162" font-family="Pretendard, sans-serif" font-size="11.5" fill="#504e49">• 도메인 사전(confirmed/flag)</text>
+  <text x="512" y="182" font-family="Pretendard, sans-serif" font-size="11.5" fill="#504e49">• 국소 복원 3종 · 수치 롤백</text>
+  <text x="512" y="202" font-family="Pretendard, sans-serif" font-size="11.5" fill="#504e49">• 5축 게이트 · 바이트 언마스킹</text>
+  <text x="512" y="226" font-family="Pretendard, sans-serif" font-size="11" font-weight="600" fill="#1B365D">→ polished.md + report.json</text>
+
+  <!-- Step 4 -->
+  <rect x="736" y="84" width="192" height="162" rx="8" fill="#1B365D"/>
+  <text x="752" y="108" font-family="Pretendard, sans-serif" font-size="11.5" font-weight="700" fill="#e8e6dc">STEP 4 · PUBLISH</text>
+  <text x="752" y="130" font-family="Pretendard, sans-serif" font-size="14" font-weight="700" fill="#faf9f5">렌더 · 4대 발행 게이트</text>
+  <line x1="752" y1="142" x2="912" y2="142" stroke="#504e49" stroke-width="1"/>
+  <text x="752" y="162" font-family="Pretendard, sans-serif" font-size="11.5" fill="#faf9f5">1. brand_applied (Fail-Closed)</text>
+  <text x="752" y="182" font-family="Pretendard, sans-serif" font-size="11.5" fill="#faf9f5">2. deliver.ready (facts.json)</text>
+  <text x="752" y="202" font-family="Pretendard, sans-serif" font-size="11.5" fill="#faf9f5">3. unresolved_aborts == []</text>
+  <text x="752" y="222" font-family="Pretendard, sans-serif" font-size="11.5" fill="#faf9f5">4. user_approved (HITL)</text>
+
+  <!-- Arrows -->
+  <line x1="228" y1="165" x2="261" y2="165" stroke="#1B365D" stroke-width="2" marker-end="url(#p-arrow)"/>
+  <line x1="460" y1="165" x2="493" y2="165" stroke="#1B365D" stroke-width="2" marker-end="url(#p-arrow)"/>
+  <line x1="700" y1="165" x2="733" y2="165" stroke="#1B365D" stroke-width="2" marker-end="url(#p-arrow)"/>
+</svg>

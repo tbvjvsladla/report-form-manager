@@ -1,0 +1,101 @@
+# report-form-manager — 백엔드 기본값 및 불변 계약 (사용자 직접 편집 대상 아님)
+schema_version: 2
+
+# 문체 프로필별 im-not-ai 장르 및 규칙 매핑
+style_profiles:
+  bullet-concise:
+    description: "개조식 경영진·기술 보고서"
+    im_not_ai_genre: report
+    preserve_bullet_lists: true
+    prefer_concise_endings: true
+  narrative:
+    description: "서술형 논문·장문 분석 보고서"
+    im_not_ai_genre: abstract
+    preserve_bullet_lists: false
+    prefer_concise_endings: false
+
+# 프리셋별 세부 파라미터 (결정론 정규식 + 호스트 에이전트 LLM 개입 강도)
+presets:
+  conservative:
+    deterministic_tiers:
+      - T1
+    llm_intervention:
+      intensity: "보수"
+      route: light
+      rule_severities:
+        - S1
+      max_dominant_patterns: 3
+    polish_headings: false
+    polish_captions: true
+    max_change_rate_warn: 0.20
+    max_change_rate_abort: 0.35
+    doc_change_rate_abort: 0.50
+  balanced:
+    deterministic_tiers:
+      - T1
+      - T2
+    llm_intervention:
+      intensity: "기본"
+      route: auto
+      rule_severities:
+        - S1
+        - S2
+      max_dominant_patterns: 4
+    polish_headings: false
+    polish_captions: true
+    max_change_rate_warn: 0.30
+    max_change_rate_abort: 0.50
+    doc_change_rate_abort: 0.50
+  assertive:
+    deterministic_tiers:
+      - T1
+      - T2
+      - T3
+    llm_intervention:
+      intensity: "적극"
+      route: heavy
+      rule_severities:
+        - S1
+        - S2
+        - S3
+      max_dominant_patterns: 6
+    polish_headings: true
+    polish_captions: true
+    max_change_rate_warn: 0.40
+    max_change_rate_abort: 0.50
+    doc_change_rate_abort: 0.50
+
+# 수치·의미·구조 보존 게이트 (전 프리셋 공통 상시 강제)
+preservation:
+  strict_number_preservation: true
+  rollback_failed_paragraphs: true
+  strip_injected_commas: true
+  restore_modality: true
+  restore_lexicon: true
+  protect_blocks:
+    - yaml_frontmatter
+    - fenced_code
+    - kami_visual
+    - kami_landscape
+    - markdown_table
+    - latex_math
+    - inline_code
+    - markdown_links
+
+# 도메인 용어 사전 처리 (active_culture 활성 시 적용)
+terminology:
+  apply_confirmed: true
+  keep_uncertain_original: true
+  emit_review_flags: true
+
+# 양식 오버레이 및 발행 통제 (Fail-Closed)
+overlay:
+  fail_closed_on_missing_brand: true
+  fail_closed_on_missing_logo: true
+  forbid_silent_default_fallback: true
+
+publish_gate:
+  require_brand_applied_when_culture_active: true
+  require_deliver_ready: true
+  require_zero_unresolved_aborts: true
+  require_user_approval: true

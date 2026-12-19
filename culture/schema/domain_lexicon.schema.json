@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DomainLexicon",
+  "type": "object",
+  "required": ["schema_version", "entries"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "domain": {"type": "string"},
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "source_terms", "target_term", "confidence", "evidence"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "source_terms": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+          "target_term": {"type": "string", "minLength": 1},
+          "confidence": {"type": "string", "enum": ["confirmed", "uncertain"]},
+          "context_rule": {"type": "string"},
+          "evidence": {"type": "string", "minLength": 1},
+          "added_at": {"type": "string"},
+          "added_by": {"type": "string"}
+        }
+      }
+    }
+  }
+}

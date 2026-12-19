@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "domain": "example-technical-reports",
+  "entries": [
+    {
+      "id": "term-example-001",
+      "source_terms": ["직역예시용어"],
+      "target_term": "표준 기술용어",
+      "confidence": "confirmed",
+      "context_rule": "기술 보고서 본문 및 표 캡션",
+      "evidence": "예시 스켈레톤 항목 — 프로젝트별 Culture Layer에서 실제 용어로 교체",
+      "added_at": "2026-01-01T00:00:00+09:00",
+      "added_by": "template"
+    }
+  ]
+}

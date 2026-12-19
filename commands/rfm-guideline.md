@@ -1,0 +1,19 @@
+---
+description: View or update the active Culture Layer's common report structure, cover, and writing guidelines
+argument-hint: "[show|add] <cover, layout, or writing guideline>"
+allowed-tools:
+  - Read
+  - Write
+  - Edit
+  - Bash
+---
+
+Manage the active Culture Layer's common report writing and layout guidelines (`report_guidelines.md`, `brand_profile.json`, `styles/cover.css`) without modifying `kami-ko` core or tracked universal files.
+
+Full argument string: `$ARGUMENTS`
+
+## Routing
+- No arguments or `show` → read and summarize the active culture's `report_guidelines.md`, `brand_profile.json`, and `styles/`.
+- `add <guideline>` →
+  1. Classify whether the rule belongs in deterministic overlay (`brand_profile.json` / `styles/cover.css`) or host-LLM authoring/polishing guidance (`report_guidelines.md`, automatically injected into `polish_brief.md` by `rfm.py prepare`).
+  2. Apply the update cleanly inside `culture/local/<active_culture>/` and verify with `rfm.py form-spec` or `rfm.py prepare`.

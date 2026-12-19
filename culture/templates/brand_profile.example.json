@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "organization": {
+    "name_ko": "예시주식회사",
+    "name_en": "Example Corp"
+  },
+  "cover": {
+    "eyebrow": "EXAMPLE CORP · TECHNICAL REPORT",
+    "logo_path": "assets/logo.png",
+    "logo_alt": "Example Corp Logo",
+    "logo_max_height_mm": 14,
+    "subtitle": "",
+    "meta_extra": ["문서 분류: 대외비"]
+  },
+  "page": {
+    "header_left": "예시주식회사 (Example Corp)",
+    "footer_left": "CONFIDENTIAL"
+  },
+  "style": {
+    "brand_color": "#1B365D"
+  },
+  "docx": {
+    "heading_color": "1B365D",
+    "author": "Example Corp Engineering",
+    "company": "Example Corp"
+  },
+  "output": {
+    "stem": "report"
+  }
+}

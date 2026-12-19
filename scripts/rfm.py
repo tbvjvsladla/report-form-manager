@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Unified CLI entrypoint for report-form-manager (2-tier config, multi-culture, host LLM orchestration)."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+_RFM_ROOT = _HERE.parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from config_loader import load_config
+from culture_resolver import init_culture, list_cultures, resolve_culture
+from domain_lexicon import add_or_update_entry, load_lexicon
+from form_overlay import build_form_spec
+from polish_engine import polish_markdown, prepare_polish_bundle
+from publish_gate import evaluate_publish_gate
+
+
+def _add_common_config_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--user-config", default=None, help="Explicit path to user_config YAML")
+    parser.add_argument("--backend-config", default=None, help="Explicit path to backend_config YAML")
+    parser.add_argument("--preset", default=None, help="Override active_preset (conservative|balanced|assertive)")
+    parser.add_argument("--style-profile", default=None, help="Override style_profile (bullet-concise|narrative)")
+    parser.add_argument("--culture", default=None, help="Override active_culture (<slug>|none)")
+
+
+def _cfg_kwargs(args: argparse.Namespace) -> dict:
+    return {
+        "rfm_root": _RFM_ROOT,
+        "user_config_path": Path(args.user_config) if args.user_config else None,
+        "backend_config_path": Path(args.backend_config) if args.backend_config else None,
+        "preset_override": args.preset,
+        "style_profile_override": args.style_profile,
+        "culture_override": args.culture,
+        "culture_override_set": args.culture is not None,
+    }
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    try:
+        cfg = load_config(**_cfg_kwargs(args))
+    except Exception as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(cfg, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_prepare(args: argparse.Namespace) -> int:
+    src = Path(args.input)
+    if not src.is_file():
+        print(json.dumps({"error": f"Input Markdown not found: {src}"}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    try:
+        brief = prepare_polish_bundle(
+            src.read_text(encoding="utf-8"),
+            Path(args.out_dir),
+            rfm_root=_RFM_ROOT,
+            user_config_path=Path(args.user_config) if args.user_config else None,
+            backend_config_path=Path(args.backend_config) if args.backend_config else None,
+            preset=args.preset,
+            style_profile=args.style_profile,
+            culture=args.culture,
+            culture_set=args.culture is not None,
+        )
+    except Exception as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(brief, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_polish(args: argparse.Namespace) -> int:
+    src = Path(args.input)
+    if not src.is_file():
+        print(json.dumps({"error": f"Input Markdown not found: {src}"}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    candidate_text = Path(args.candidate_md).read_text(encoding="utf-8") if args.candidate_md else None
+    try:
+        result = polish_markdown(
+            src.read_text(encoding="utf-8"),
+            rfm_root=_RFM_ROOT,
+            user_config_path=Path(args.user_config) if args.user_config else None,
+            backend_config_path=Path(args.backend_config) if args.backend_config else None,
+            preset=args.preset,
+            style_profile=args.style_profile,
+            culture=args.culture,
+            culture_set=args.culture is not None,
+            lexicon_path=Path(args.lexicon) if args.lexicon else None,
+            candidate_md=candidate_text,
+            apply_deterministic_prepass=bool(args.apply_deterministic_prepass),
+        )
+    except Exception as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+
+    out_md = Path(args.output)
+    out_md.parent.mkdir(parents=True, exist_ok=True)
+    out_md.write_text(result["polished_md"], encoding="utf-8")
+
+    if args.diff:
+        diff_path = Path(args.diff)
+        diff_path.parent.mkdir(parents=True, exist_ok=True)
+        diff_path.write_text(result["diff"], encoding="utf-8")
+
+    if args.report:
+        rep_path = Path(args.report)
+        rep_path.parent.mkdir(parents=True, exist_ok=True)
+        rep_path.write_text(json.dumps(result["report"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    print(json.dumps(result["report"], ensure_ascii=False, indent=2))
+    return 2 if result["report"]["unresolved_aborts"] else 0
+
+
+def cmd_culture_list(_args: argparse.Namespace) -> int:
+    print(json.dumps({"cultures": list_cultures(_RFM_ROOT)}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_culture_init(args: argparse.Namespace) -> int:
+    try:
+        info = init_culture(args.slug, _RFM_ROOT)
+    except Exception as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(info, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _resolve_lexicon_path(args: argparse.Namespace) -> Path:
+    if args.lexicon:
+        return Path(args.lexicon)
+    cfg = load_config(**_cfg_kwargs(args))
+    c_info = resolve_culture(cfg["active_culture"], _RFM_ROOT, auto_scaffold=True)
+    if c_info["mode"] != "active" or not c_info["dir"]:
+        raise ValueError("active_culture is OFF and --lexicon was not provided")
+    return Path(c_info["dir"]) / "domain_lexicon.json"
+
+
+def cmd_lexicon_add(args: argparse.Namespace) -> int:
+    try:
+        lex_path = _resolve_lexicon_path(args)
+        entry = add_or_update_entry(
+            lex_path,
+            source_terms=args.source,
+            target_term=args.target,
+            confidence=args.confidence,
+            evidence=args.evidence,
+            context_rule=args.context_rule or "",
+            entry_id=args.id,
+            added_by=args.added_by,
+        )
+    except Exception as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(entry, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_lexicon_list(args: argparse.Namespace) -> int:
+    try:
+        lex_path = _resolve_lexicon_path(args)
+        data = load_lexicon(lex_path)
+    except Exception as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_form_spec(args: argparse.Namespace) -> int:
+    try:
+        if args.brand:
+            brand_path = Path(args.brand)
+        else:
+            cfg = load_config(**_cfg_kwargs(args))
+            c_info = resolve_culture(cfg["active_culture"], _RFM_ROOT, auto_scaffold=True)
+            if c_info["mode"] == "off":
+                print(
+                    json.dumps(
+                        {"culture_mode": "off", "form_spec_applied": False, "active_culture": None},
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+                return 0
+            if c_info.get("warning"):
+                print(json.dumps({"warning": c_info["warning"]}, ensure_ascii=False), file=sys.stderr)
+            if not c_info["brand_path"]:
+                raise FileNotFoundError(f"brand_profile.json missing for active_culture={c_info['company']!r}")
+            brand_path = Path(c_info["brand_path"])
+        spec = build_form_spec(brand_path, Path(args.output) if args.output else None)
+    except Exception as exc:
+        print(json.dumps({"error": str(exc), "fail_closed": True}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(spec, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_publish_check(args: argparse.Namespace) -> int:
+    try:
+        if args.culture_off:
+            culture_active = False
+        elif args.culture_active:
+            culture_active = True
+        else:
+            cfg = load_config(**_cfg_kwargs(args))
+            culture_active = cfg["active_culture"] is not None
+        verdict = evaluate_publish_gate(
+            Path(args.build_json),
+            Path(args.polish_report) if args.polish_report else None,
+            user_approved=bool(args.user_approved),
+            culture_active=culture_active,
+        )
+    except Exception as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(verdict, ensure_ascii=False, indent=2))
+    return 0 if verdict["allowed"] else 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="rfm.py", description="report-form-manager CLI (v2)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_cfg = sub.add_parser("config", help="Print merged 2-tier config with provenance")
+    _add_common_config_args(p_cfg)
+    p_cfg.set_defaults(func=cmd_config)
+
+    p_prep = sub.add_parser("prepare", help="Mask Markdown, run im-not-ai diagnostics, and emit host-LLM polish_brief")
+    p_prep.add_argument("--input", required=True)
+    p_prep.add_argument("--out-dir", required=True)
+    _add_common_config_args(p_prep)
+    p_prep.set_defaults(func=cmd_prepare)
+
+    p_pol = sub.add_parser("polish", help="Polish/verify Markdown with structural protection & preservation gates")
+    p_pol.add_argument("--input", required=True)
+    p_pol.add_argument("--output", required=True)
+    p_pol.add_argument("--report", default=None)
+    p_pol.add_argument("--diff", default=None)
+    p_pol.add_argument("--lexicon", default=None)
+    p_pol.add_argument("--candidate-md", default=None)
+    p_pol.add_argument("--apply-deterministic-prepass", action="store_true")
+    _add_common_config_args(p_pol)
+    p_pol.set_defaults(func=cmd_polish)
+
+    p_cult = sub.add_parser("culture", help="Manage multi-company Culture Layer directories")
+    cult_sub = p_cult.add_subparsers(dest="culture_cmd", required=True)
+
+    p_c_list = cult_sub.add_parser("list", help="List registered local cultures")
+    p_c_list.set_defaults(func=cmd_culture_list)
+
+    p_c_init = cult_sub.add_parser("init", help="Scaffold a new culture/local/<slug>/ directory")
+    p_c_init.add_argument("slug")
+    p_c_init.set_defaults(func=cmd_culture_init)
+
+    p_lex = sub.add_parser("lexicon", help="Manage Culture Layer domain terminology lexicon")
+    lex_sub = p_lex.add_subparsers(dest="lex_cmd", required=True)
+
+    p_lex_add = lex_sub.add_parser("add", help="Add or update a domain term entry")
+    p_lex_add.add_argument("--lexicon", default=None)
+    p_lex_add.add_argument("--source", action="append", required=True)
+    p_lex_add.add_argument("--target", required=True)
+    p_lex_add.add_argument("--confidence", choices=["confirmed", "uncertain"], required=True)
+    p_lex_add.add_argument("--evidence", required=True)
+    p_lex_add.add_argument("--context-rule", default="")
+    p_lex_add.add_argument("--id", default=None)
+    p_lex_add.add_argument("--added-by", default="user")
+    _add_common_config_args(p_lex_add)
+    p_lex_add.set_defaults(func=cmd_lexicon_add)
+
+    p_lex_list = lex_sub.add_parser("list", help="List domain lexicon entries")
+    p_lex_list.add_argument("--lexicon", default=None)
+    _add_common_config_args(p_lex_list)
+    p_lex_list.set_defaults(func=cmd_lexicon_list)
+
+    p_fs = sub.add_parser("form-spec", help="Validate brand profile Fail-Closed and emit kami-ko --form-spec JSON")
+    p_fs.add_argument("--brand", default=None)
+    p_fs.add_argument("--output", default=None)
+    _add_common_config_args(p_fs)
+    p_fs.set_defaults(func=cmd_form_spec)
+
+    p_pub = sub.add_parser("publish-check", help="Evaluate final publication gate (Culture-aware)")
+    p_pub.add_argument("--build-json", required=True)
+    p_pub.add_argument("--polish-report", default=None)
+    p_pub.add_argument("--user-approved", action="store_true")
+    p_pub.add_argument("--culture-off", action="store_true")
+    p_pub.add_argument("--culture-active", action="store_true")
+    _add_common_config_args(p_pub)
+    p_pub.set_defaults(func=cmd_publish_check)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BrandProfile",
+  "type": "object",
+  "required": ["schema_version", "organization", "cover"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "organization": {
+      "type": "object",
+      "required": ["name_ko", "name_en"],
+      "properties": {
+        "name_ko": {"type": "string", "minLength": 1},
+        "name_en": {"type": "string", "minLength": 1}
+      }
+    },
+    "cover": {
+      "type": "object",
+      "required": ["eyebrow", "logo_path"],
+      "properties": {
+        "eyebrow": {"type": "string", "minLength": 1},
+        "logo_path": {"type": "string", "minLength": 1},
+        "logo_alt": {"type": "string"},
+        "logo_max_height_mm": {"type": "number", "minimum": 1, "maximum": 80},
+        "subtitle": {"type": "string"},
+        "meta_extra": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "page": {
+      "type": "object",
+      "properties": {
+        "header_left": {"type": "string"},
+        "header_right": {"type": "string"},
+        "footer_left": {"type": "string"},
+        "footer_center": {"type": "string"},
+        "footer_right": {"type": "string"}
+      }
+    },
+    "style": {
+      "type": "object",
+      "properties": {
+        "brand_color": {"type": "string", "pattern": "^#?[0-9A-Fa-f]{3}([0-9A-Fa-f]{3})?$"},
+        "extra_css": {"type": "string"},
+        "extra_css_path": {"type": "string"}
+      }
+    },
+    "docx": {
+      "type": "object",
+      "properties": {
+        "heading_color": {"type": "string"},
+        "author": {"type": "string"},
+        "company": {"type": "string"}
+      }
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "stem": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+---
+description: Emit Fail-Closed form-spec, render via kami-ko --form-spec, and verify the 4-condition publish gate
+argument-hint: "<polished.md> <out_dir>"
+allowed-tools:
+  - Read
+  - Write
+  - Edit
+  - Bash
+---
+
+Execute the Fail-Closed brand overlay render and publication gate check by delegating to `scripts/rfm.py` and the installed `kami-ko` binary.
+
+Full argument string: `$ARGUMENTS`
+
+## Required workflow
+1. Emit `--form-spec` with `python3 -B scripts/rfm.py form-spec --output <work>/form-spec.json`. If the active culture has a missing/corrupt brand profile or logo, abort immediately (Fail-Closed; never fall back to `KAMI · REPORT`).
+2. Render PDF, HTML, and DOCX via `kami-ko report <polished.md> <out_dir> --form-spec <work>/form-spec.json`.
+3. Evaluate the 4-condition publication gate (`brand_applied`, `deliver.ready`, `unresolved_aborts == []`, `user_approved`) via `python3 -B scripts/rfm.py publish-check --build-json <out_dir>/build.json --polish-report <work>/polish_report.json`.
+4. Present the rendered PDF/DOCX and gate summary to the user. Copy to the culture's `publish_policy.json` target directory ONLY after explicit user approval and `allowed: true`.

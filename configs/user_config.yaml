@@ -1,0 +1,17 @@
+# report-form-manager — 사용자 공개 Knob 설정
+# 실제 회사명(active_culture)은 Git 제외 파일인 configs/user_config.local.yaml에 기재한다.
+# 하위 프리셋·보존 게이트·Fail-Closed 정책은 configs/backend_config.yaml에서 관리한다.
+
+schema_version: 2
+
+# 1. 윤문 강도 프리셋 (정규식 티어 + 호스트 LLM 개입 강도 통합 제어)
+#    conservative | balanced | assertive
+active_preset: assertive
+
+# 2. 문체 프로필
+#    bullet-concise (개조식 보고서) | narrative (서술형 논문·장문)
+style_profile: bullet-concise
+
+# 3. 도메인 특화 Culture Layer 선택
+#    <company_slug> (예: acme) | null (또는 none → 도메인 특화 레이어 OFF)
+active_culture: null
