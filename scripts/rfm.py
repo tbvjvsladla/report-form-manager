@@ -215,6 +215,7 @@ def cmd_publish_check(args: argparse.Namespace) -> int:
             Path(args.polish_report) if args.polish_report else None,
             user_approved=bool(args.user_approved),
             culture_active=culture_active,
+            allow_deliver_warn_reason=args.allow_deliver_warn_reason,
         )
     except Exception as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
@@ -290,6 +291,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub.add_argument("--user-approved", action="store_true")
     p_pub.add_argument("--culture-off", action="store_true")
     p_pub.add_argument("--culture-active", action="store_true")
+    p_pub.add_argument(
+        "--allow-deliver-warn-reason",
+        default=None,
+        help="Explicit reason to override unresolved kami-ko deliver quality warnings",
+    )
     _add_common_config_args(p_pub)
     p_pub.set_defaults(func=cmd_publish_check)
 

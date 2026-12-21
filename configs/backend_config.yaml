@@ -97,5 +97,6 @@ overlay:
 publish_gate:
   require_brand_applied_when_culture_active: true
   require_deliver_ready: true
+  require_deliver_warnings_resolved: true
   require_zero_unresolved_aborts: true
   require_user_approval: true

@@ -6,12 +6,36 @@ from pathlib import Path
 from typing import Any
 
 
+_GATED_DELIVER_WARN_CHECKS = ("visuals_coverage", "table_svg_coverage")
+
+
+def _collect_deliver_warnings(deliver_obj: Any) -> list[dict[str, str]]:
+    if not isinstance(deliver_obj, dict) or not isinstance(deliver_obj.get("checks"), list):
+        return []
+    warnings: list[dict[str, str]] = []
+    for item in deliver_obj["checks"]:
+        if (
+            isinstance(item, dict)
+            and item.get("check") in _GATED_DELIVER_WARN_CHECKS
+            and item.get("status") == "WARN"
+        ):
+            warnings.append(
+                {
+                    "check": str(item.get("check", "")),
+                    "status": "WARN",
+                    "detail": str(item.get("detail", "")),
+                }
+            )
+    return warnings
+
+
 def evaluate_publish_gate(
     build_json_path: Path,
     polish_report_path: Path | None,
     *,
     user_approved: bool,
     culture_active: bool = True,
+    allow_deliver_warn_reason: str | None = None,
 ) -> dict[str, Any]:
     reasons: list[str] = []
 
@@ -23,9 +47,11 @@ def evaluate_publish_gate(
             "checks": {
                 "brand_applied": False if culture_active else "not_applicable",
                 "deliver_ready": False,
+                "deliver_warnings_resolved": False,
                 "zero_unresolved_aborts": False,
                 "user_approved": bool(user_approved),
             },
+            "deliver_warnings": [],
             "unresolved_aborts": [],
         }
 
@@ -46,6 +72,20 @@ def evaluate_publish_gate(
     if not deliver_ready:
         verdict = deliver_obj.get("verdict", "missing deliver") if isinstance(deliver_obj, dict) else "missing deliver"
         reasons.append(f"kami-ko delivery gate not ready (deliver.ready != true: {verdict})")
+
+    deliver_warnings = _collect_deliver_warnings(deliver_obj)
+    override_reason = (
+        allow_deliver_warn_reason.strip()
+        if isinstance(allow_deliver_warn_reason, str)
+        else ""
+    )
+    deliver_warnings_ok = len(deliver_warnings) == 0 or bool(override_reason)
+    if not deliver_warnings_ok:
+        warn_names = ", ".join(item["check"] for item in deliver_warnings)
+        reasons.append(
+            f"Unresolved kami-ko deliver quality warnings ({warn_names}): "
+            "provide visuals/SVG fixes or explicit --allow-deliver-warn-reason"
+        )
 
     unresolved_aborts: list[Any] = []
     if polish_report_path is None:
@@ -75,16 +115,27 @@ def evaluate_publish_gate(
     if not user_approved:
         reasons.append("Explicit user review/approval not granted")
 
-    allowed = brand_ok and deliver_ready and zero_aborts and bool(user_approved)
-    return {
+    allowed = (
+        brand_ok
+        and deliver_ready
+        and deliver_warnings_ok
+        and zero_aborts
+        and bool(user_approved)
+    )
+    result: dict[str, Any] = {
         "allowed": allowed,
         "culture_mode": "active" if culture_active else "off",
         "reasons": reasons,
         "checks": {
             "brand_applied": brand_applied_val,
             "deliver_ready": deliver_ready,
+            "deliver_warnings_resolved": deliver_warnings_ok,
             "zero_unresolved_aborts": zero_aborts,
             "user_approved": bool(user_approved),
         },
+        "deliver_warnings": deliver_warnings,
         "unresolved_aborts": unresolved_aborts,
     }
+    if override_reason:
+        result["deliver_warn_override_reason"] = override_reason
+    return result

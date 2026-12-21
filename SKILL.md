@@ -3,7 +3,7 @@ name: report-form-manager
 description: "독립 보고서 양식·윤문 관리 스킬. 2계층 설정(user_config/backend_config)과 멀티 회사 Culture Layer(active_culture)를 지원하며, (1) im-not-ai 기반 호스트 LLM 윤문 오케스트레이션(prepare -> LLM -> polish)·국소 복원·5축/수치 보존 게이트, (2) 프로젝트별 도메인 기술용어 교정 학습·불확실 용어 검토 플래그, (3) 회사 양식 오버레이(--form-spec) 및 Fail-Closed 발행 게이트를 제공한다."
 license: MIT
 metadata:
-  version: "0.2.0"
+  version: "0.2.1"
   runtime: "Python 3.10+ stdlib only (zero external runtime dependencies)"
   lineage: "2-tier config + multi-culture skeleton + host LLM orchestration over MIT-licensed im-not-ai core"
 ---
@@ -48,6 +48,7 @@ python3 -B scripts/rfm.py culture init <company_slug>             # 신규 회�
 python3 -B scripts/rfm.py lexicon add --source "원문" --target "교정" --confidence confirmed --evidence "근거"
 python3 -B scripts/rfm.py form-spec --output form-spec.json       # active_culture 기반 --form-spec 생성 (OFF 시 안내 반환, 활성 시 Fail-Closed)
 python3 -B scripts/rfm.py publish-check --build-json out/build.json --polish-report polish_report.json --user-approved
+# kami-ko deliver 품질 경고(visuals_coverage / table_svg_coverage)는 기본 Fail-Closed 차단하며, 예외 승인 시에만 --allow-deliver-warn-reason "<사유>"를 전달한다.
 ```
 
 ## 슬래시 명령어 (`commands/rfm-*.md`)

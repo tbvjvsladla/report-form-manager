@@ -25,7 +25,7 @@
    - 마스킹한 구조 블록을 바이트 단위로 원복하고 Unified Diff와 JSON 리포트를 출력합니다.
 4. **Fail-Closed 오버레이·발행 게이트 (`rfm.py form-spec` → `kami-ko --form-spec` → `rfm.py publish-check`)**:
    - 브랜드 프로필이나 로고 파일이 누락·손상되면 기본 양식으로 조용히 폴백하지 않고 즉시 중단(Fail-Closed)합니다.
-   - 최종 발행은 `brand_applied` ∧ `deliver.ready`(`facts.json` 포함) ∧ `unresolved_aborts == []` ∧ `user_approved` 4개 조건을 모두 충족할 때만 허용합니다.
+   - 최종 발행은 `brand_applied` ∧ `deliver.ready`(`facts.json` 포함) ∧ `deliver_warnings_resolved`(`visuals_coverage`·`table_svg_coverage` 미해소 `WARN` 없음, 또는 명시적 `--allow-deliver-warn-reason`) ∧ `unresolved_aborts == []` ∧ `user_approved` 조건을 모두 충족할 때만 허용합니다.
 
 ---
 
