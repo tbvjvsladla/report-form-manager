@@ -29,6 +29,12 @@ def _collect_deliver_warnings(deliver_obj: Any) -> list[dict[str, str]]:
     return warnings
 
 
+def refuse_retired_policy(policy_path: Path) -> None:
+    """Refuse a publish_policy.json that still names a copy destination."""
+    if "target_dir" in json.loads(policy_path.read_text(encoding="utf-8")):
+        raise ValueError(f"{policy_path}: target_dir is no longer supported, RFM does not copy documents; remove the field")
+
+
 def evaluate_publish_gate(
     build_json_path: Path,
     polish_report_path: Path | None,

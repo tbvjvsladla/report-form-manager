@@ -9,7 +9,7 @@
 ## 왜 2계층으로 분리했는가
 
 - **Universal Layer (Git 추적 · 공개 배포 가능)**: 2계층 설정 로더, `im-not-ai`(MIT, 순수 Python 표준 라이브러리) 기반 Markdown 구조 보호 윤문·5축 보존 게이트, Fail-Closed `--form-spec` 생성기, 4대 발행 게이트, 슬래시 명령어 5종, 그리고 Culture Layer 스켈레톤(`culture/{schema,templates,local/.gitkeep}`)을 담습니다. 특정 회사명이나 사내 경로는 한 글자도 포함하지 않습니다.
-- **Culture Layer (`.gitignore` 제외 · 로컬 전용)**: `configs/user_config.local.yaml`과 `culture/local/<company_slug>/` 아래에 실제 회사 로고(`assets/`), 표지 CSS(`styles/`), 브랜드 설정(`brand_profile.json`), 도메인 기술용어 사전(`domain_lexicon.json`), 사내 공통 작성 지침(`report_guidelines.md`), 최종 발행 정책(`publish_policy.json`)을 보관합니다.
+- **Culture Layer (`.gitignore` 제외 · 로컬 전용)**: `configs/user_config.local.yaml`과 `culture/local/<company_slug>/` 아래에 실제 회사 로고(`assets/`), 표지 CSS(`styles/`), 브랜드 설정(`brand_profile.json`), 도메인 기술용어 사전(`domain_lexicon.json`), 사내 공통 작성 지침(`report_guidelines.md`), 발행 게이트 정책(`publish_policy.json`), 양식(`forms/<양식>/form.json`)을 보관합니다. 회사는 하나이고 양식은 공통과 다른 점과 간섭 계층(L1~L4)만 적습니다.
 
 ---
 
@@ -25,6 +25,7 @@
    - `im-not-ai` 국소 복원 3종(삽입 쉼표 제거 · 양태 복원 · 어휘 복원)과 문단별 엄격 수치 보존·과변화 롤백 게이트, 5축 `verify_gates`를 실행합니다.
    - 마스킹한 구조 블록을 바이트 단위로 원복하고 Unified Diff와 JSON 리포트를 출력합니다.
 4. **Fail-Closed 오버레이·발행 게이트 (`rfm.py form-spec` → `kami-ko --form-spec` → `rfm.py publish-check`)**:
+   - 회사 프로필, 양식(`--form`), 문서별 값(`--set`), 문서분류(`--classification`) 순으로 합성합니다. 양식이 선언한 계층보다 넓게 간섭하면 거절합니다.
    - 브랜드 프로필이나 로고 파일이 누락·손상되면 기본 양식으로 조용히 폴백하지 않고 즉시 중단(Fail-Closed)합니다.
    - 최종 발행은 `brand_applied` ∧ `deliver.ready`(`facts.json` 포함) ∧ `deliver_warnings_resolved`(`visuals_coverage`·`table_svg_coverage` 미해소 `WARN` 없음, 또는 명시적 `--allow-deliver-warn-reason`) ∧ `unresolved_aborts == []` ∧ `user_approved` 조건을 모두 충족할 때만 허용합니다.
 
@@ -58,7 +59,7 @@ active_culture: null          # <company_slug> | null (도메인 특화 OFF)
 | `/rfm-term` | `[research\|add\|list] <표현/지시>` | 어색한 직역·내부 용어 리서치 → 교정안 제안 → 승인 후 `domain_lexicon.json` 등록 |
 | `/rfm-guideline` | `[show\|add] <표지·문체·구조 지침>` | 표지 CSS·`brand_profile.json`·`report_guidelines.md` 조회 및 추가 |
 | `/rfm-polish` | `<input.md> [--preset ...]` | 3단계 윤문 실행 + Before/After Diff 및 `terminology_review` 검토 플래그 출력 |
-| `/rfm-publish` | `<polished.md> <out_dir>` | Fail-Closed `form-spec` → `kami-ko --form-spec` 렌더링 → 4대 발행 게이트 검증 |
+| `/rfm-publish` | `<polished.md> <out_dir>` | 양식·문서분류 선택 → Fail-Closed `form-spec` → `kami-ko --form-spec` 렌더링 → 4대 발행 게이트 검증 |
 
 ---
 
@@ -70,7 +71,7 @@ python3 -B scripts/rfm.py config
 
 # 2. 신규 회사 Culture 작업공간 생성 (.gitignore 제외 영역) 및 로컬 활성화
 python3 -B scripts/rfm.py culture init acme
-# → culture/local/acme/{brand_profile.json,domain_lexicon.json,publish_policy.json,report_guidelines.md,company_polish_rules.json,assets/,styles/}
+# → culture/local/acme/{brand_profile.json,domain_lexicon.json,publish_policy.json,report_guidelines.md,company_polish_rules.json,forms/report/form.json,assets/,styles/}
 # brand_profile.json·로고(assets/)를 채운 뒤, Git 제외 파일 configs/user_config.local.yaml에 active_culture: acme 기재
 # (또는 아래 각 명령에 --culture acme 플래그로 일회성 지정 가능)
 
@@ -87,7 +88,10 @@ python3 -B scripts/rfm.py polish --culture acme \
   --output _work/polished.md --report _work/polish_report.json --diff _work/polish.diff
 
 # 5. Fail-Closed --form-spec 생성 → kami-ko 렌더링 → 4대 발행 게이트 판정
-python3 -B scripts/rfm.py form-spec --culture acme --output _work/form-spec.json
+#    forms list로 양식과 필요한 값을 확인하고, 문서분류는 internal(기본) | confidential | external 중에서 고른다
+python3 -B scripts/rfm.py forms list --culture acme
+python3 -B scripts/rfm.py form-spec --culture acme --form report --classification external \
+  --set subtitle="1분기 운영 현황" --output _work/form-spec.json
 kami-ko report _work/polished.md _work/out --form-spec _work/form-spec.json
 python3 -B scripts/rfm.py publish-check --culture acme \
   --build-json _work/out/build.json --polish-report _work/polish_report.json --user-approved

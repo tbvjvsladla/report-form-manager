@@ -2,9 +2,37 @@
 
 이 디렉터리는 프로젝트·기업별 Culture Layer의 **공통 뼈대(스키마·중립 템플릿)**만 Git으로 추적·배포한다.
 
-- `schema/`: `brand_profile`, `domain_lexicon`, `publish_policy`, `company_polish_rules` JSON 스키마.
+- `schema/`: `brand_profile`, `form`, `domain_lexicon`, `publish_policy`, `company_polish_rules` JSON 스키마.
 - `templates/`: 중립 예시 템플릿(실제 기업 사명·로고·사내 용어 데이터 미포함).
 - `local/`: 실제 기업별 비공개 콘텐츠 배치 공간(`.gitignore`로 Git 추적 및 외부 반출에서 완전 제외, `.gitkeep`만 추적).
+
+## 회사 폴더
+회사 하나가 폴더 하나다. 양식이나 제출처마다 회사를 따로 만들지 않는다.
+
+```text
+culture/local/<company_slug>/
+├─ brand_profile.json  domain_lexicon.json  company_polish_rules.json
+├─ publish_policy.json  report_guidelines.md
+├─ assets/  styles/    회사 공통 로고와 표지 CSS(L1). 모든 양식이 물려받는다
+└─ forms/<양식>/       form.json과 그 양식에만 필요한 파일
+```
+
+### 양식 (`forms/<양식>/form.json`)
+형식은 `schema/form.schema.json`에 있다.
+
+- `layer`에 간섭 계층(`L1`~`L4`)을 선언한다. `css` · `tables` · `cover_page` · `overrides.style.extra_css`는 L2부터, `writer` · `orientation`은 L3부터, `composer`는 L4에서 쓴다. 선언한 계층보다 넓은 필드가 있으면 거절한다.
+- `overrides`에는 `brand_profile.json`과 다른 값만 적는다. `logo_path`는 회사 폴더 기준이다.
+- `values`는 문서마다 받는 값이다. `target`이 있으면 form-spec의 그 자리에 들어간다.
+- 표지가 없는 양식은 `cover_page: false`를 적는다. `kami-ko`는 첫 쪽 바닥글을 비우므로 이 값이 있어야 첫 쪽에도 분류 바닥글이 나온다.
+
+### 문서분류 (`brand_profile.json`의 `classifications`)
+`internal` · `confidential` · `external`마다 표지 줄(`cover`)과 왼쪽 바닥글(`footer`)을 적는다. `external`에는 `--mark-confidential`을 줄 때 쓰는 `footer_confidential`도 적는다. `page.footer_left`, 문서분류를 적은 `cover.meta_extra`, 머리글·바닥글이나 CSS에 적은 `CONFIDENTIAL`은 분류를 바꿔도 남으므로 거절한다.
+
+### 옛 회사 폴더 옮기기
+- `forms/report/form.json`을 `templates/report_form.example.json`에서 만들고, 문서마다 다른 `cover.subtitle`은 프로필에서 지운다.
+- `page.footer_left`와 `cover.meta_extra`의 문서분류를 `classifications`로 옮긴다.
+- `publish_policy.json`의 `target_dir`을 지운다. RFM은 문서를 복사하지 않으며, 이 값이 남아 있으면 `publish-check`가 거절한다.
+- `output.stem`을 지운다. 이 값은 더 쓰이지 않고 파일 이름은 `report.*`다.
 
 ## 회사 윤문 규칙 (`company_polish_rules.json`)
 기본 윤문(`im-not-ai`) 위에 얹는 회사 규칙이다. 회사가 보고서에서 빼려는 문장(예: 면책발언)을 기능별로 적는다.
@@ -17,6 +45,6 @@
 - 파일이 없으면 회사 윤문 규칙 없이 동작한다.
 
 ## 새 프로젝트 적용 절차
-1. `templates/*.example.json`을 `local/`(또는 대상 프로젝트의 로컬 설정 폴더)로 복사한다.
-2. 회사 공식 사명·로고 경로·표지/머리말/바닥글·도메인 용어 사전을 채운다.
-3. `python3 -B scripts/rfm.py form-spec --brand <경로> --output <form-spec.json>`으로 로고·스키마 유효성을 검증한 뒤 조판 도구(`kami-ko report ... --form-spec <form-spec.json>`)에 전달한다.
+1. `python3 -B scripts/rfm.py culture init <company_slug>`로 회사 폴더를 만든다.
+2. 회사 공식 사명·로고 경로·표지/머리말·문서분류 문구·도메인 용어 사전을 채운다.
+3. `python3 -B scripts/rfm.py form-spec --culture <company_slug> --form report --set subtitle=<부제> --output <form-spec.json>`으로 로고·스키마 유효성을 검증한 뒤 조판 도구(`kami-ko report ... --form-spec <form-spec.json>`)에 전달한다.

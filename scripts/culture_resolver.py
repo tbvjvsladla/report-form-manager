@@ -13,6 +13,7 @@ _TEMPLATE_MAP = {
     "publish_policy.example.json": "publish_policy.json",
     "report_guidelines.example.md": "report_guidelines.md",
     "company_polish_rules.example.json": "company_polish_rules.json",
+    "report_form.example.json": "forms/report/form.json",
 }
 
 
@@ -57,6 +58,7 @@ def init_culture(slug: str, rfm_root: Path) -> dict[str, Any]:
         if not src_file.is_file():
             raise FileNotFoundError(f"Culture template missing: {src_file}")
         dst_file = target_dir / dst_name
+        dst_file.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src_file, dst_file)
         created_files.append(str(dst_file.resolve()))
 
@@ -68,7 +70,8 @@ def init_culture(slug: str, rfm_root: Path) -> dict[str, Any]:
         "next_steps": [
             f"Fill real organization name & logo in {target_dir / 'brand_profile.json'} and place logo in {target_dir / 'assets'}",
             f"Update domain terms in {target_dir / 'domain_lexicon.json'}",
-            f"Configure target_dir in {target_dir / 'publish_policy.json'}",
+            f"Word the document classifications in {target_dir / 'brand_profile.json'}",
+            f"Add company forms next to {target_dir / 'forms' / 'report'}",
         ],
     }
 

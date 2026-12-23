@@ -9,12 +9,19 @@
     "logo_path": "assets/logo.png",
     "logo_alt": "Example Corp Logo",
     "logo_max_height_mm": 14,
-    "subtitle": "",
-    "meta_extra": ["문서 분류: 대외비"]
+    "meta_extra": []
+  },
+  "classifications": {
+    "internal": {"cover": "문서분류 : 내부용", "footer": "내부용 · Example Corp"},
+    "confidential": {"cover": "문서분류 : 대외비", "footer": "CONFIDENTIAL · Example Corp"},
+    "external": {
+      "cover": "문서분류 : 외부 배포용",
+      "footer": "Example Corp",
+      "footer_confidential": "CONFIDENTIAL · Example Corp"
+    }
   },
   "page": {
-    "header_left": "예시주식회사 (Example Corp)",
-    "footer_left": "CONFIDENTIAL"
+    "header_left": "예시주식회사 (Example Corp)"
   },
   "style": {
     "brand_color": "#1B365D"
@@ -23,8 +30,5 @@
     "heading_color": "1B365D",
     "author": "Example Corp Engineering",
     "company": "Example Corp"
-  },
-  "output": {
-    "stem": "report"
   }
 }

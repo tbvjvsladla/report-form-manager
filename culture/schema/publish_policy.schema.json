@@ -2,10 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "PublishPolicy",
   "type": "object",
-  "required": ["schema_version", "target_dir", "gates"],
+  "required": ["schema_version", "gates"],
   "properties": {
     "schema_version": {"type": "integer", "const": 1},
-    "target_dir": {"type": "string", "minLength": 1},
     "draft_dir": {"type": "string"},
     "gates": {
       "type": "object",

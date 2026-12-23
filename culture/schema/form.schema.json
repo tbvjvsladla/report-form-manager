@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CompanyForm",
+  "description": "culture/local/<slug>/forms/<id>/form.json. Holds only what differs from brand_profile.json. A field above the declared layer is an error.",
+  "type": "object",
+  "required": ["schema_version", "id", "name", "layer", "outputs", "values"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,48}$",
+      "description": "Name of the form folder."
+    },
+    "name": {"type": "string", "minLength": 1},
+    "layer": {"type": "string", "enum": ["L1", "L2", "L3", "L4"]},
+    "outputs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "string", "enum": ["html", "pdf", "docx", "pptx"]}
+    },
+    "values": {
+      "type": "object",
+      "description": "Values asked for each document and given with --set key=value.",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["description", "required"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {"type": "string", "minLength": 1},
+          "required": {"type": "boolean"},
+          "target": {
+            "description": "Form-spec field that receives the value.",
+            "enum": [
+              "cover.eyebrow", "cover.subtitle",
+              "page.header_left", "page.header_right", "page.footer_center", "page.footer_right",
+              "docx.author"
+            ]
+          }
+        }
+      }
+    },
+    "overrides": {
+      "type": "object",
+      "description": "L1. Replaces brand_profile.json fields; null removes one. The classification sets page.footer_left.",
+      "additionalProperties": false,
+      "properties": {
+        "cover": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "eyebrow": {"type": "string", "minLength": 1},
+            "logo_path": {"type": "string", "minLength": 1, "description": "Relative to the company folder."},
+            "logo_alt": {"type": ["string", "null"]},
+            "logo_max_height_mm": {"type": ["number", "null"], "minimum": 1, "maximum": 80},
+            "show_organization": {"type": "boolean"},
+            "subtitle": {"type": ["string", "null"]},
+            "meta_extra": {"type": ["array", "null"], "items": {"type": "string"}}
+          }
+        },
+        "page": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "header_left": {"type": ["string", "null"]},
+            "header_right": {"type": ["string", "null"]},
+            "footer_center": {"type": ["string", "null"]},
+            "footer_right": {"type": ["string", "null"]}
+          }
+        },
+        "style": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "brand_color": {"type": ["string", "null"], "pattern": "^#?[0-9A-Fa-f]{3}([0-9A-Fa-f]{3})?$"},
+            "extra_css": {"type": "string", "description": "L2. Added after the company CSS."}
+          }
+        },
+        "docx": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "heading_color": {"type": ["string", "null"]},
+            "author": {"type": ["string", "null"]},
+            "company": {"type": ["string", "null"]}
+          }
+        }
+      }
+    },
+    "css": {
+      "type": "array",
+      "description": "L2. CSS files in the form folder, added after the company CSS.",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "tables": {"const": "native", "description": "L2. Tables stay editable instead of becoming pictures."},
+    "cover_page": {
+      "type": "boolean",
+      "default": true,
+      "description": "L2. False when the first page is not a cover, so that it shows the footer too."
+    },
+    "writer": {"type": "string", "minLength": 1, "description": "L3. File that writes the manuscript."},
+    "orientation": {"type": "string", "enum": ["portrait", "landscape"], "description": "L3."},
+    "composer": {"type": "string", "minLength": 1, "description": "L4. File that writes a kami-ko compose spec."}
+  }
+}

@@ -1,6 +1,5 @@
 {
   "schema_version": 1,
-  "target_dir": "REPORTS_FINAL",
   "draft_dir": "REPORTS_DRAFT",
   "gates": {
     "require_brand_applied": true,

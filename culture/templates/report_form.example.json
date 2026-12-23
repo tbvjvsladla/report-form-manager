@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "report",
+  "name": "기본 보고서",
+  "layer": "L1",
+  "outputs": ["html", "pdf", "docx"],
+  "values": {
+    "subtitle": {"description": "표지 부제", "required": true, "target": "cover.subtitle"}
+  }
+}

@@ -12,12 +12,13 @@ _RFM_ROOT = _HERE.parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
+from company_forms import list_forms, load_form
 from config_loader import load_config
 from culture_resolver import init_culture, list_cultures, resolve_culture
 from domain_lexicon import add_or_update_entry, load_lexicon
-from form_overlay import build_form_spec
+from form_overlay import CLASSIFICATIONS, build_form_spec
 from polish_engine import polish_markdown, prepare_polish_bundle
-from publish_gate import evaluate_publish_gate
+from publish_gate import evaluate_publish_gate, refuse_retired_policy
 
 
 def _add_common_config_args(parser: argparse.ArgumentParser) -> None:
@@ -172,32 +173,73 @@ def cmd_lexicon_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _active_company_dir(args: argparse.Namespace) -> Path | None:
+    """Return the company folder, or None when active_culture is off."""
+    cfg = load_config(**_cfg_kwargs(args))
+    c_info = resolve_culture(cfg["active_culture"], _RFM_ROOT, auto_scaffold=True)
+    if c_info.get("warning"):
+        print(json.dumps({"warning": c_info["warning"]}, ensure_ascii=False), file=sys.stderr)
+    return Path(c_info["dir"]) if c_info["dir"] else None
+
+
+def cmd_forms(args: argparse.Namespace) -> int:
+    try:
+        company_dir = _active_company_dir(args)
+        if company_dir is None:
+            raise ValueError("active_culture is OFF; forms belong to a company (use --culture <slug>)")
+        if args.forms_cmd == "show":
+            result = load_form(company_dir, args.form)
+        else:
+            result = {"company": company_dir.name, "forms": list_forms(company_dir)}
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _document_values(assignments: list[str]) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for assignment in assignments:
+        key, separator, text = assignment.partition("=")
+        if not separator or not key:
+            raise ValueError(f"--set {assignment!r} must be key=value")
+        if key in values:
+            raise ValueError(f"--set {key} is given twice")
+        values[key] = text
+    return values
+
+
 def cmd_form_spec(args: argparse.Namespace) -> int:
     try:
-        if args.brand:
-            brand_path = Path(args.brand)
-        else:
-            cfg = load_config(**_cfg_kwargs(args))
-            c_info = resolve_culture(cfg["active_culture"], _RFM_ROOT, auto_scaffold=True)
-            if c_info["mode"] == "off":
-                print(
-                    json.dumps(
-                        {"culture_mode": "off", "form_spec_applied": False, "active_culture": None},
-                        ensure_ascii=False,
-                        indent=2,
-                    )
+        company_dir = Path(args.brand).resolve().parent if args.brand else _active_company_dir(args)
+        if company_dir is None:
+            if args.form or args.classification or args.mark_confidential or args.set:
+                raise ValueError("active_culture is OFF; a form or classification needs a company")
+            print(
+                json.dumps(
+                    {"culture_mode": "off", "form_spec_applied": False, "active_culture": None},
+                    ensure_ascii=False,
+                    indent=2,
                 )
-                return 0
-            if c_info.get("warning"):
-                print(json.dumps({"warning": c_info["warning"]}, ensure_ascii=False), file=sys.stderr)
-            if not c_info["brand_path"]:
-                raise FileNotFoundError(f"brand_profile.json missing for active_culture={c_info['company']!r}")
-            brand_path = Path(c_info["brand_path"])
-        spec = build_form_spec(brand_path, Path(args.output) if args.output else None)
-    except Exception as exc:
+            )
+            return 0
+        spec = build_form_spec(
+            company_dir,
+            args.form or "report",
+            classification=args.classification or "internal",
+            mark_confidential=args.mark_confidential,
+            values=_document_values(args.set),
+        )
+        text = json.dumps(spec, ensure_ascii=False, indent=2)
+        if args.output:
+            output = Path(args.output)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(text + "\n", encoding="utf-8")
+    except (OSError, ValueError) as exc:
         print(json.dumps({"error": str(exc), "fail_closed": True}, ensure_ascii=False), file=sys.stderr)
         return 2
-    print(json.dumps(spec, ensure_ascii=False, indent=2))
+    print(text)
     return 0
 
 
@@ -205,11 +247,12 @@ def cmd_publish_check(args: argparse.Namespace) -> int:
     try:
         if args.culture_off:
             culture_active = False
-        elif args.culture_active:
-            culture_active = True
         else:
             cfg = load_config(**_cfg_kwargs(args))
-            culture_active = cfg["active_culture"] is not None
+            c_info = resolve_culture(cfg["active_culture"], _RFM_ROOT, auto_scaffold=False)
+            culture_active = args.culture_active or c_info["mode"] == "active"
+            if c_info["policy_path"]:
+                refuse_retired_policy(Path(c_info["policy_path"]))
         verdict = evaluate_publish_gate(
             Path(args.build_json),
             Path(args.polish_report) if args.polish_report else None,
@@ -279,8 +322,21 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_config_args(p_lex_list)
     p_lex_list.set_defaults(func=cmd_lexicon_list)
 
+    p_forms = sub.add_parser("forms", help="Show the company's forms, their layers and document values")
+    forms_sub = p_forms.add_subparsers(dest="forms_cmd", required=True)
+    p_forms_list = forms_sub.add_parser("list", help="List every form of the company")
+    p_forms_show = forms_sub.add_parser("show", help="Show one form")
+    p_forms_show.add_argument("form")
+    for p_forms_cmd in (p_forms_list, p_forms_show):
+        _add_common_config_args(p_forms_cmd)
+        p_forms_cmd.set_defaults(func=cmd_forms)
+
     p_fs = sub.add_parser("form-spec", help="Validate brand profile Fail-Closed and emit kami-ko --form-spec JSON")
-    p_fs.add_argument("--brand", default=None)
+    p_fs.add_argument("--brand", default=None, help="brand_profile.json of a company folder outside culture/local")
+    p_fs.add_argument("--form", default=None, help="Form name from 'forms list' (default: report)")
+    p_fs.add_argument("--classification", choices=CLASSIFICATIONS, default=None, help="Default: internal")
+    p_fs.add_argument("--mark-confidential", action="store_true", help="Confidential footer on an external document")
+    p_fs.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="Document value of the form")
     p_fs.add_argument("--output", default=None)
     _add_common_config_args(p_fs)
     p_fs.set_defaults(func=cmd_form_spec)
