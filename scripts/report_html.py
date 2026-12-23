@@ -123,7 +123,8 @@ class _ReportParser(HTMLParser):
     def _region(self, tag: str, classes: set[str], parent: str) -> str:
         if tag == "section" and "slide" in classes:
             return "slide"
-        if tag == "main":
+        # kami-ko puts the page before the contents list outside <main>; a DOCX has it in the body.
+        if tag == "main" or "kami-before-toc" in classes:
             return "main"
         if tag == "section" and "cover" in classes:
             self.has_cover = True

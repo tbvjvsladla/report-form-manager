@@ -23,8 +23,9 @@ _TWIPS_PER_PT = 20
 _HANGUL_RE = re.compile(r"[가-힣ㄱ-ㆎ]")
 # Copies of the same content for old readers, and content that is not shown.
 _NOT_SHOWN = {f"{_MC}Fallback", f"{_W}del", f"{_W}moveFrom"}
-# The style of the banner of `kami-ko compose`: a table for layout only, whose text belongs to the body.
-_BANNER_STYLE = "KamiBanner"
+# The styles kami-ko gives its banner and its terminal window: tables for layout only, whose text
+# belongs to the body.
+_LAYOUT_STYLES = {"KamiBanner", "KamiTerminal"}
 
 
 class UnreadableFileError(ValueError):
@@ -224,7 +225,7 @@ class _DocxReader:
     def _read_table(self, table: ET.Element) -> None:
         style = table.find(f"{_W}tblPr/{_W}tblStyle")
         styles = (style.get(f"{_W}val", ""),) if style is not None else ()
-        if _BANNER_STYLE in styles:
+        if _LAYOUT_STYLES.intersection(styles):
             self.read(table, None, styles)
             return
         cells: list[str] = []
