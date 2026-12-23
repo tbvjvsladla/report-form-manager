@@ -23,6 +23,8 @@ _TWIPS_PER_PT = 20
 _HANGUL_RE = re.compile(r"[가-힣ㄱ-ㆎ]")
 # Copies of the same content for old readers, and content that is not shown.
 _NOT_SHOWN = {f"{_MC}Fallback", f"{_W}del", f"{_W}moveFrom"}
+# The style of the banner of `kami-ko compose`: a table for layout only, whose text belongs to the body.
+_BANNER_STYLE = "KamiBanner"
 
 
 class UnreadableFileError(ValueError):
@@ -52,7 +54,7 @@ class OfficeFile:
     """What the checks need to know about one Office file.
 
     Attributes:
-        paragraphs: Text outside tables, in document order, footnotes last.
+        paragraphs: Text outside editable tables, in document order, footnotes last.
         tables: The cell texts of each editable table.
         math: Text of the formulas, which is not part of the paragraphs.
         pictures: Number of pictures.
@@ -222,6 +224,9 @@ class _DocxReader:
     def _read_table(self, table: ET.Element) -> None:
         style = table.find(f"{_W}tblPr/{_W}tblStyle")
         styles = (style.get(f"{_W}val", ""),) if style is not None else ()
+        if _BANNER_STYLE in styles:
+            self.read(table, None, styles)
+            return
         cells: list[str] = []
         self._result.tables.append(cells)
         for row in _own(table, f"{_W}tr"):
