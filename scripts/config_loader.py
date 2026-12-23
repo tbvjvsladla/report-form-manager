@@ -15,6 +15,7 @@ USER_CONFIG_ALLOWED_KEYS = frozenset({
     "active_preset",
     "style_profile",
     "active_culture",
+    "export_tools",
 })
 
 
@@ -174,6 +175,10 @@ def load_config(
     if style_profile not in style_profiles:
         raise ValueError(f"Unknown style_profile {style_profile!r}; available: {sorted(style_profiles)}")
 
+    export_tools = user_raw.get("export_tools") or {}
+    if not isinstance(export_tools, dict):
+        raise ValueError(f"export_tools must be a mapping: {export_tools!r}")
+
     raw_culture = culture_override if culture_override_set else user_raw.get("active_culture")
     active_culture = normalize_culture_slug(raw_culture)
 
@@ -185,6 +190,7 @@ def load_config(
         "active_preset": active_preset,
         "style_profile": style_profile,
         "active_culture": active_culture,
+        "export_tools": export_tools,
         "style": style_spec,
         "polishing": {
             "genre": style_spec["im_not_ai_genre"],

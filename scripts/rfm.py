@@ -267,6 +267,20 @@ def cmd_publish_check(args: argparse.Namespace) -> int:
     return 0 if verdict["allowed"] else 2
 
 
+def cmd_export_check(args: argparse.Namespace) -> int:
+    # Its file locks exist only on POSIX; the other commands must still run on Windows.
+    import export_check
+
+    try:
+        cfg = load_config(rfm_root=_RFM_ROOT, user_config_path=Path(args.user_config) if args.user_config else None)
+        result = export_check.run_export_check(Path(args.round), final=args.final, export_tools=cfg["export_tools"])
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result["ok"] else 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rfm.py", description="report-form-manager CLI (v2)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -340,6 +354,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_fs.add_argument("--output", default=None)
     _add_common_config_args(p_fs)
     p_fs.set_defaults(func=cmd_form_spec)
+
+    p_exp = sub.add_parser("export-check", help="Render and check the Office file of one round before delivery")
+    p_exp.add_argument("round", help="Folder with report.html, report.pdf, the Office file, facts.json and rfm/form.json")
+    p_exp.add_argument("--final", action="store_true", help="Use Word or PowerPoint and require rfm/export_review.json")
+    p_exp.add_argument("--user-config", default=None, help="Explicit path to user_config YAML")
+    p_exp.set_defaults(func=cmd_export_check)
 
     p_pub = sub.add_parser("publish-check", help="Evaluate final publication gate (Culture-aware)")
     p_pub.add_argument("--build-json", required=True)

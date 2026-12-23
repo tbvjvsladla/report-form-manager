@@ -33,7 +33,7 @@
 
 ## 2계층 설정 구조 (`configs/`)
 
-사용자는 공개 Knob 3개만 다룹니다.
+사용자는 공개 Knob 4개만 다룹니다.
 
 ```yaml
 # configs/user_config.yaml (기본값 · Git 추적)
@@ -42,6 +42,10 @@ schema_version: 2
 active_preset: assertive      # conservative | balanced | assertive
 style_profile: bullet-concise # bullet-concise | narrative
 active_culture: null          # <company_slug> | null (도메인 특화 OFF)
+# export_tools:               # 내보내기 검사용 프로그램. 없으면 PATH에서 찾는다
+#   libreoffice: /path/to/soffice
+#   powershell: none          # none: 이 PC에 없는 것으로 본다
+#   timeout_s: 120
 ```
 
 - 우선순위: `CLI 플래그 (--preset/--style-profile/--culture)` > `--user-config` > `configs/user_config.local.yaml` > `configs/user_config.yaml`
@@ -95,6 +99,10 @@ python3 -B scripts/rfm.py form-spec --culture acme --form report --classificatio
 kami-ko report _work/polished.md _work/out --form-spec _work/form-spec.json
 python3 -B scripts/rfm.py publish-check --culture acme \
   --build-json _work/out/build.json --polish-report _work/polish_report.json --user-approved
+
+# 6. 회차 폴더의 DOCX·PPTX를 내보내기 전에 검사 (SKILL.md의 「내보내기 검사」)
+python3 -B scripts/rfm.py export-check _work/round            # 초안: LibreOffice
+python3 -B scripts/rfm.py export-check _work/round --final    # 최종: Windows Word·PowerPoint
 ```
 
 ---

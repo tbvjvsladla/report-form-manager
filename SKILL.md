@@ -4,7 +4,7 @@ description: "독립 보고서 양식·윤문 관리 스킬. 2계층 설정(user
 license: MIT
 metadata:
   version: "0.3.0"
-  runtime: "Python 3.10+ stdlib only (zero external runtime dependencies)"
+  runtime: "Python 3.10+ stdlib only (zero external Python dependencies); export-check also runs poppler-utils, LibreOffice and Microsoft Office"
   lineage: "2-tier config + multi-culture skeleton + host LLM orchestration over MIT-licensed im-not-ai core"
 ---
 
@@ -14,10 +14,11 @@ metadata:
 
 ## 설정 2계층 구조
 1. **사용자 공개 Knob (`configs/user_config.yaml` 추적 / `configs/user_config.local.yaml` Git 제외 우선 로드)**:
-   - 사용자가 조절하는 항목은 정확히 3개다(미등록 키 입력 시 즉시 거부):
+   - 사용자가 조절하는 항목은 정확히 4개다(미등록 키 입력 시 즉시 거부):
      - `active_preset`: `conservative` | `balanced` | `assertive` (정규식 티어 + 호스트 LLM 개입 강도 통합 제어)
      - `style_profile`: `bullet-concise` (개조식 보고서, C-2 불릿 보존) | `narrative` (서술형 논문·장문)
      - `active_culture`: `<company_slug>` (`culture/local/<slug>/` 로드) | `null` (또는 `none` → 도메인 특화 레이어 OFF)
+     - `export_tools`: 내보내기 검사에 쓸 `libreoffice`, `powershell`의 경로와 `timeout_s`. 값이 없으면 PATH에서 찾고, `none`이면 없는 것으로 본다
 2. **백엔드·불변 계약 (`configs/backend_config.yaml` 추적)**:
    - `style_profiles`, `presets` (`deterministic_tiers` + `llm_intervention` + 변경률 임계값), `preservation`, `terminology`, `overlay`, `publish_gate`.
 
@@ -65,6 +66,20 @@ metadata:
 
 문서분류는 표지의 마지막 줄과 왼쪽 바닥글만 바꾼다. 문구는 `brand_profile.json`의 `classifications`에 있다.
 
+## 내보내기 검사
+DOCX·PPTX를 HTML·PDF·양식과 대조한다. 초안마다 `export-check <회차>`를, 확정 전에 `export-check <회차> --final`을 실행한다. 회차 폴더의 구성은 `scripts/export_check.py` 첫머리에 있다.
+
+1. 초안은 LibreOffice로, 최종본은 Windows Word·PowerPoint로 렌더한다. Office가 없으면 LibreOffice로 대신하고, 둘 다 없으면 파일 구조만 검사한다. 두 경우 모두 경고한다.
+2. `--final` 전에 `rfm/export_pages/`의 쪽 그림을 모두 직접 보고 `rfm/export_review.json`에 쪽마다 `ok`, `clipped`, `overlap` 중 하나를 적는다. 검사를 다시 돌리면 그림이 바뀌므로 문서를 고쳤으면 다시 보고 적는다.
+3. `blocks`가 있으면 종료 코드 2다. 원인을 고치고 다시 검사한다. `warnings`는 사용자에게 알린다.
+
+| 구분 | 코드 |
+|---|---|
+| 차단 | `unreadable` 열리지 않음 · `content-missing` 내용 누락 · `table-as-image` 고칠 표가 그림 · `orientation` 용지 방향 · `page-overflow` 한 장 양식(`page_limit`) 넘침 · `clipped` 잘림 · `overlap` 겹침 · `font-substituted` 한글 글꼴이 바뀜 · `review-missing` 쪽 그림을 본 기록 없음(최종만) |
+| 경고 | `page-count` PDF와 쪽수가 다름 · `font-not-embedded` 글꼴이 파일에 없음 · `latin-font-substituted` 영문·숫자 글꼴이 바뀜 · `office-missing` · `renderer-missing` |
+
+poppler-utils(`pdftotext`, `pdftocairo`, `pdffonts`, `pdftoppm`)와 이 스킬 옆의 `kami-ko/assets/fonts`가 필요하다. WSL·Linux에서 실행한다.
+
 ## 추가 CLI 명령
 ```bash
 python3 -B scripts/rfm.py config                                  # 2계층 병합 실효 설정 + provenance 조회
@@ -73,6 +88,7 @@ python3 -B scripts/rfm.py culture init <company_slug>             # 신규 회�
 python3 -B scripts/rfm.py lexicon add --source "원문" --target "교정" --confidence confirmed --evidence "근거"
 python3 -B scripts/rfm.py forms list                              # 회사의 양식 목록 (forms show <양식>은 하나만)
 python3 -B scripts/rfm.py form-spec --form report --classification internal --set subtitle="부제" --output form-spec.json
+python3 -B scripts/rfm.py export-check <회차> [--final]            # 내보내기 검사
 # --form을 빼면 report, --classification을 빼면 internal이다. active_culture가 OFF면 안내만 반환하고, 활성이면 Fail-Closed다.
 python3 -B scripts/rfm.py publish-check --build-json out/build.json --polish-report polish_report.json --user-approved
 # kami-ko deliver 품질 경고(visuals_coverage / table_svg_coverage)는 기본 Fail-Closed 차단하며, 예외 승인 시에만 --allow-deliver-warn-reason "<사유>"를 전달한다.

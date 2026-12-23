@@ -17,6 +17,7 @@ REQUIRED_FIELDS = ("schema_version", "id", "name", "layer", "outputs", "values")
 # Lowest layer that may use each optional field; "overrides" is L1 except its extra_css.
 FIELD_LAYERS = {
     "overrides": "L1",
+    "page_limit": "L1",
     "css": "L2",
     "tables": "L2",
     "cover_page": "L2",
@@ -100,6 +101,9 @@ def _check_fields(form: dict[str, Any], form_id: str) -> None:
         raise ValueError(f"tables {form['tables']!r} must be 'native'")
     if form.get("orientation", "portrait") not in ("portrait", "landscape"):
         raise ValueError(f"orientation {form['orientation']!r} must be 'portrait' or 'landscape'")
+    page_limit = form.get("page_limit", 1)
+    if not isinstance(page_limit, int) or isinstance(page_limit, bool) or page_limit < 1:
+        raise ValueError(f"page_limit {page_limit!r} must be a positive whole number")
     if not isinstance(form.get("cover_page", True), bool):
         raise ValueError("cover_page must be true or false")
 

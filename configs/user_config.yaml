@@ -15,3 +15,10 @@ style_profile: bullet-concise
 # 3. 도메인 특화 Culture Layer 선택
 #    <company_slug> (예: acme) | null (또는 none → 도메인 특화 레이어 OFF)
 active_culture: null
+
+# 4. 내보내기 검사(export-check)에 쓸 프로그램
+#    값이 없으면 PATH에서 soffice와 powershell.exe를 찾는다. 이 PC에 없는 것으로 보려면 none을 적는다.
+# export_tools:
+#   libreoffice: /path/to/soffice
+#   powershell: none
+#   timeout_s: 120

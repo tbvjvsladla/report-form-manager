@@ -87,6 +87,11 @@
         }
       }
     },
+    "page_limit": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "L1. Most pages or slides the document may have; 1 for a one-sheet form. export-check blocks more."
+    },
     "css": {
       "type": "array",
       "description": "L2. CSS files in the form folder, added after the company CSS.",
