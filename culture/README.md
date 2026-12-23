@@ -21,13 +21,14 @@ culture/local/<company_slug>/
 형식은 `schema/form.schema.json`에 있다.
 
 - `layer`에 간섭 계층(`L1`~`L4`)을 선언한다. `css` · `tables` · `cover_page` · `overrides.style.extra_css`는 L2부터, `writer` · `orientation`은 L3부터, `composer`는 L4에서 쓴다. 선언한 계층보다 넓은 필드가 있으면 거절한다.
+- `outputs`는 `["html", "pdf", "docx"]`와 `["html", "pdf", "pptx"]` 중 하나다. `pptx`에는 `composer`가 있어야 한다.
 - `overrides`에는 `brand_profile.json`과 다른 값만 적는다. `logo_path`는 회사 폴더 기준이다.
 - `values`는 문서마다 받는 값이다. `target`이 있으면 form-spec의 그 자리에 들어간다.
 - `writer`와 `composer`는 `python3 <파일> CONTEXT.json <폴더>`로 불린다. 받는 값과 남길 파일은 `scripts/document_rounds.py` 첫머리에 있다. 맞지 않는 원고는 이유를 표준 오류에 적고 0이 아닌 종료 코드로 거절한다.
 - 표지가 없는 양식은 `cover_page: false`를 적는다. `kami-ko`는 첫 쪽 바닥글을 비우므로 이 값이 있어야 첫 쪽에도 분류 바닥글이 나온다.
 
 ### 문서분류 (`brand_profile.json`의 `classifications`)
-`internal` · `confidential` · `external`마다 표지 줄(`cover`)과 왼쪽 바닥글(`footer`)을 적는다. `external`에는 `--mark-confidential`을 줄 때 쓰는 `footer_confidential`도 적는다. `page.footer_left`, 문서분류를 적은 `cover.meta_extra`, 머리글·바닥글이나 CSS에 적은 `CONFIDENTIAL`은 분류를 바꿔도 남으므로 거절한다.
+`internal` · `confidential` · `external`마다 표지 줄(`cover`)과 왼쪽 바닥글(`footer`)을 적는다. `external`에는 `--mark-confidential`을 줄 때 쓰는 `footer_confidential`도 적는다. `page.footer_left`, 문서분류를 적은 `cover.meta_extra`, 표지 문구(`eyebrow` · `subtitle` · `meta_extra`)·머리글·바닥글·CSS에 적은 `CONFIDENTIAL`은 분류를 바꿔도 남으므로 거절한다. 문서별 값과 `external`의 `cover` · `footer`에 적은 것도 같다. `--mark-confidential`을 준 때만 받는다.
 
 ### 옛 회사 폴더 옮기기
 - `forms/report/form.json`을 `templates/report_form.example.json`에서 만들고, 문서마다 다른 `cover.subtitle`은 프로필에서 지운다.

@@ -54,7 +54,8 @@ def build_form_spec(
         company_dir: Folder that holds brand_profile.json and forms/.
         form_id: Name of the form folder.
         classification: One of CLASSIFICATIONS. It sets the last cover line and the left footer.
-        mark_confidential: Use the confidential footer on an external document.
+        mark_confidential: Use the confidential footer on an external document, and allow the mark
+            in its other wording too.
         values: The document values the form asks for, by key.
 
     Raises:
@@ -75,8 +76,10 @@ def build_form_spec(
         "style": _style(profile, form_css, company_dir),
         "docx": _present(profile.get("docx", {})),
     }
-    _refuse_fixed_classification(spec)
     _apply_values(spec, form, values or {})
+    _refuse_fixed_classification(spec)
+    if not mark_confidential:
+        _refuse_mark(spec)
     _apply_classification(spec, wording, has_cover_page=form.get("cover_page", True))
     return spec
 
@@ -155,6 +158,10 @@ def _classification_wording(profile: dict[str, Any], classification: str, mark_c
     texts = [wording.get(key) if isinstance(wording, dict) else None for key in ("cover", footer_key)]
     if not all(isinstance(text, str) and text.strip() for text in texts):
         raise ValueError(f"brand_profile.classifications.{classification} requires non-empty cover and {footer_key}")
+    if classification == "external" and not mark_confidential:
+        marked = [f"classifications.external.{key}" for key in ("cover", "footer") if _MARK in wording[key].upper()]
+        if marked:
+            raise ValueError(f"{_MARK} is written in {marked}; an external document has it only with --mark-confidential")
     return texts[0], texts[1]
 
 
@@ -165,13 +172,19 @@ def _refuse_fixed_classification(spec: dict[str, Any]) -> None:
     fixed_lines = [line for line in spec["cover"]["meta_extra"] if _CLASSIFICATION_LINE_RE.match(line)]
     if fixed_lines:
         raise ValueError(f"cover.meta_extra {fixed_lines} is set by the classification; move it to classifications")
+
+
+def _refuse_mark(spec: dict[str, Any]) -> None:
+    """Refuse the mark wherever the profile, the form or a document value wrote it."""
     css_path = spec["style"].get("extra_css_path")
     css = (Path(css_path).read_text(encoding="utf-8") if css_path else "") + spec["style"].get("extra_css", "")
-    marked = [f"page.{key}" for key, text in spec["page"].items() if _MARK in str(text).upper()]
+    wording = {f"page.{key}": text for key, text in spec["page"].items()}
+    wording.update({f"cover.{key}": spec["cover"].get(key, "") for key in ("eyebrow", "subtitle", "meta_extra")})
+    marked = [place for place, text in wording.items() if _MARK in str(text).upper()]
     if _MARK in css.upper():
         marked.append("CSS")
     if marked:
-        raise ValueError(f"{_MARK} is written in {marked}; only the classification may add it")
+        raise ValueError(f"{_MARK} is written in {marked}; only the classification or --mark-confidential may add it")
 
 
 def _apply_values(spec: dict[str, Any], form: dict[str, Any], values: Mapping[str, str]) -> None:

@@ -5,6 +5,8 @@
   "type": "object",
   "required": ["schema_version", "id", "name", "layer", "outputs", "values"],
   "additionalProperties": false,
+  "if": {"properties": {"outputs": {"contains": {"const": "pptx"}}}, "required": ["outputs"]},
+  "then": {"required": ["composer"]},
   "properties": {
     "schema_version": {"type": "integer", "const": 1},
     "id": {
@@ -15,9 +17,8 @@
     "name": {"type": "string", "minLength": 1},
     "layer": {"type": "string", "enum": ["L1", "L2", "L3", "L4"]},
     "outputs": {
-      "type": "array",
-      "minItems": 1,
-      "items": {"type": "string", "enum": ["html", "pdf", "docx", "pptx"]}
+      "enum": [["html", "pdf", "docx"], ["html", "pdf", "pptx"]],
+      "description": "Files of a round. Slides (pptx) need a composer."
     },
     "values": {
       "type": "object",

@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 LAYERS = ("L1", "L2", "L3", "L4")
-OUTPUTS = ("html", "pdf", "docx", "pptx")
+# A round has one Office file; only `kami-ko compose` makes slides.
+OUTPUTS = (["html", "pdf", "docx"], ["html", "pdf", "pptx"])
 REQUIRED_FIELDS = ("schema_version", "id", "name", "layer", "outputs", "values")
 
 # Lowest layer that may use each optional field; "overrides" is L1 except its extra_css.
@@ -95,8 +96,10 @@ def _check_fields(form: dict[str, Any], form_id: str) -> None:
     if form["layer"] not in LAYERS:
         raise ValueError(f"layer {form['layer']!r} is not one of {list(LAYERS)}")
     outputs = form["outputs"]
-    if not isinstance(outputs, list) or not outputs or any(kind not in OUTPUTS for kind in outputs):
-        raise ValueError(f"outputs {outputs!r} must be a non-empty list from {list(OUTPUTS)}")
+    if outputs not in OUTPUTS:
+        raise ValueError(f"outputs {outputs!r} must be one of {list(OUTPUTS)}")
+    if "pptx" in outputs and "composer" not in form:
+        raise ValueError("outputs with pptx need a composer, which writes the slides")
     if form.get("tables", "native") != "native":
         raise ValueError(f"tables {form['tables']!r} must be 'native'")
     if form.get("orientation", "portrait") not in ("portrait", "landscape"):

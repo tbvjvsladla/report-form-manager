@@ -140,7 +140,7 @@ def render_with_office(powershell: str, source: Path, folder: Path, timeout_s: i
 
     Raises:
         OfficeMissingError: PowerShell does not run or the application is not installed.
-        RenderError: Office failed, wrote no PDF or took too long.
+        RenderError: Office failed, wrote no PDF or took too long, or a path has no Windows form.
     """
     app = _APPS[source.suffix]
     with _exclusive(_cache_folder() / "office.lock"), _windows_folder(powershell, timeout_s) as windows:
@@ -159,8 +159,10 @@ def render_with_office(powershell: str, source: Path, folder: Path, timeout_s: i
         try:
             done = _run_powershell(powershell, script, timeout_s)
         except subprocess.TimeoutExpired as exc:
-            _stop_own_office(powershell, pid_file, app["PROCESS"])
-            raise RenderError(f"{app['CLASS']} did not finish {source.name} in {timeout_s} s") from exc
+            reason = f"{app['CLASS']} did not finish {source.name} in {timeout_s} s"
+            if not _stop_own_office(powershell, pid_file, app["PROCESS"]):
+                reason += f"; it could not be stopped, so {app['PROCESS']}.EXE may still be running"
+            raise RenderError(reason) from exc
         if done.returncode == _OFFICE_MISSING_EXIT:
             raise OfficeMissingError(f"{app['CLASS']} is not installed")
         if done.returncode != 0 or not exported.is_file():
@@ -174,13 +176,20 @@ def _run_powershell(powershell: str, script: str, timeout_s: int) -> subprocess.
     return _run([powershell, "-NoProfile", "-NonInteractive", "-Command", script], timeout_s)
 
 
-def _stop_own_office(powershell: str, pid_file: Path, process: str) -> None:
-    if pid_file.is_file():
-        script = (
-            f"Get-Process -Id {int(pid_file.read_text())} -ErrorAction SilentlyContinue | "
-            f"Where-Object {{ $_.ProcessName -eq '{process}' }} | Stop-Process -Force; exit 0"
-        )
-        _run_powershell(powershell, script, _CLOSE_TIMEOUT_S)
+def _stop_own_office(powershell: str, pid_file: Path, process: str) -> bool:
+    """Stop the application we started and return whether that worked."""
+    pid = pid_file.read_text(encoding="utf-8") if pid_file.is_file() else ""
+    if not pid.isdecimal():
+        return False
+    script = (
+        "$ErrorActionPreference='Stop'; "
+        f"Get-Process -Id {pid} -ErrorAction SilentlyContinue | "
+        f"Where-Object {{ $_.ProcessName -eq '{process}' }} | Stop-Process -Force; exit 0"
+    )
+    try:
+        return _run_powershell(powershell, script, _CLOSE_TIMEOUT_S).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
 
 
 @contextlib.contextmanager
@@ -201,7 +210,10 @@ def _windows_folder(powershell: str, timeout_s: int) -> Iterator[Path]:
 
 def _windows_path(path: Path) -> str:
     """Return a quoted PowerShell string; the file itself may not exist yet."""
-    folder = _wslpath("-w", str(path.parent))
+    try:
+        folder = _wslpath("-w", str(path.parent))
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RenderError(f"wslpath cannot give the Windows path of {path.parent}: {exc}") from exc
     return "'{}'".format(f"{folder}\\{path.name}".replace("'", "''"))
 
 

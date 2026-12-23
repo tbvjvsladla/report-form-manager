@@ -24,11 +24,13 @@ class ReportText:
     Attributes:
         texts: Text outside tables, one entry for each block or part between formulas.
         tables: The cell texts of each table.
+        pictures: Number of pictures that are neither tables nor formulas.
         has_cover: Whether kami-ko's cover is there, which a DOCX does not have.
     """
 
     texts: list[str]
     tables: list[list[str]]
+    pictures: int
     has_cover: bool
 
 
@@ -41,7 +43,9 @@ def read_report_html(text: str) -> ReportText:
     texts = parser.texts[region]
     if region != "slide":
         texts = parser.texts["title"] + texts
-    return ReportText(texts, parser.tables[region], parser.has_cover)
+    # An element with the role of a table may only wrap the real one.
+    tables = [cells for cells in parser.tables[region] if cells]
+    return ReportText(texts, tables, parser.pictures[region], parser.has_cover)
 
 
 @dataclasses.dataclass
@@ -49,6 +53,7 @@ class _Element:
     tag: str
     region: str
     skipped: bool
+    in_table: bool = False
     is_cell: bool = False
     holds_pieces: bool = False
 
@@ -60,6 +65,7 @@ class _ReportParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.texts: dict[str, list[str]] = {name: [] for name in ("slide", "main", "title", "cover", "body")}
         self.tables: dict[str, list[list[str]]] = {name: [] for name in self.texts}
+        self.pictures = dict.fromkeys(self.texts, 0)
         self.has_cover = False
         self._open = [_Element("", "body", skipped=False)]
         self._block: list[str] = []
@@ -72,20 +78,23 @@ class _ReportParser(HTMLParser):
         classes = set(attributes.get("class", "").split())
         parent = self._open[-1]
         role = attributes.get("role", "")
-        is_table = tag == "table" or (tag == "svg" and role == "table")
+        is_table = tag == "table" or role == "table"
+        hidden = parent.skipped or attributes.get("aria-hidden") == "true"
+        if not hidden and (tag == "img" or (tag == "svg" and not is_table)):
+            self.pictures[parent.region] += 1
         skipped = (
-            parent.skipped
+            hidden
             or tag in _SKIPPED_TAGS
             or (tag in ("header", "footer") and parent.region == "body")
             or bool(classes & _SKIPPED_CLASSES)
-            or attributes.get("aria-hidden") == "true"
             or (tag == "svg" and not is_table)
         )
         if tag not in _INLINE or skipped:
             self._end_block(parent.region)
         if tag in _VOID:
             return
-        element = _Element(tag, self._region(tag, classes, parent.region), skipped)
+        in_table = is_table or parent.in_table
+        element = _Element(tag, self._region(tag, classes, parent.region), skipped, in_table)
         self._open.append(element)
         if skipped:
             return
@@ -94,7 +103,7 @@ class _ReportParser(HTMLParser):
             self._pieces_drawn = 0
         if is_table:
             self._start_table(element.region)
-        elif tag in ("td", "th") or role in _CELL_ROLES or (tag == "text" and self._cell is None):
+        elif in_table and (tag in ("td", "th") or role in _CELL_ROLES or (tag == "text" and self._cell is None)):
             element.is_cell = True
             element.skipped = role == "columnheader" and (self._pieces_drawn or 0) > 1
             self._cell = []

@@ -4,10 +4,12 @@
       report.html  report.pdf  report.docx | report.pptx
       facts.json               tables named by report[].tables or slides[].tables are the ones shown
       rfm/form.json            the form; `outputs`, `tables`, `orientation` and `page_limit` are read
-      rfm/export_review.json   {schema_version, reviewer, pages: [{page, verdict, note?}]}, verdict is
-                               "ok", "clipped" or "overlap"; read for the final check only, and
-                               refused when it is older than a report.* file
-      rfm/export_check.json    the result, written here
+      rfm/export_review.json   {schema_version, reviewer, renderer, pages: [{page, verdict, note?}]},
+                               verdict is "ok", "clipped" or "overlap", renderer the `renderer` of
+                               the result whose pictures were seen; read for the final check only,
+                               and refused when it is older than a report.* file or when this check
+                               used another renderer
+      rfm/export_check.json    the result, written here; an older one is removed first
       rfm/export_pages/        one picture per rendered page, for the reviewer
 
 A draft is rendered with LibreOffice, the final file with Word or PowerPoint when this PC has them.
@@ -109,6 +111,9 @@ def run_export_check(folder: Path, *, final: bool, export_tools: Mapping[str, An
         ValueError: A file of the round or export_tools is malformed.
         kami_ko.KamiKoError: kami-ko does not run, so its fonts are unknown.
     """
+    record = folder / "rfm/export_check.json"
+    # A check that stops halfway must not leave the result of an earlier one.
+    record.unlink(missing_ok=True)
     tools = _resolve_tools(export_tools)
     pdf_reader.require_poppler()
     fonts = kami_ko.fonts_folder(export_tools)
@@ -137,7 +142,7 @@ def run_export_check(folder: Path, *, final: bool, export_tools: Mapping[str, An
                 pictures.mkdir(exist_ok=True)
                 images += pdf_reader.write_images(rendering.pdf, pictures, kind)
     if final:
-        _check_review(folder / "rfm/export_review.json", len(images), findings)
+        _check_review(folder / "rfm/export_review.json", len(images), renderer, findings)
     result = {
         "ok": not findings.blocks,
         "mode": "final" if final else "draft",
@@ -146,8 +151,7 @@ def run_export_check(folder: Path, *, final: bool, export_tools: Mapping[str, An
         "warnings": findings.warnings,
         "pages": [image.relative_to(folder).as_posix() for image in images],
     }
-    record = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
-    (folder / "rfm/export_check.json").write_text(record, encoding="utf-8")
+    record.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return result
 
 
@@ -228,7 +232,7 @@ def _check_structure(
     expected, native = current.table_count, len(office.tables)
     if current.form.get("tables") == "native" and native < expected:
         findings.block("table-as-image", f"{name} has {native} editable tables; the document shows {expected}")
-    lost = [*_lost_texts(current.report.texts, office.paragraphs), *_lost_cells(current.report.tables, office)]
+    lost = [*_lost_texts(current.report.texts, office.paragraphs), *_lost_cells(current.report, office)]
     if lost:
         findings.block("content-missing", f"{name} lacks text of report.html: {_examples(lost)}")
     _check_orientation(office, name, current, findings)
@@ -258,11 +262,13 @@ def _lost_texts(expected: Iterable[str], paragraphs: Iterable[str]) -> list[str]
     return lost
 
 
-def _lost_cells(tables: Sequence[Sequence[str]], office: office_files.OfficeFile) -> list[str]:
+def _lost_cells(report: report_html.ReportText, office: office_files.OfficeFile) -> list[str]:
     actual = collections.Counter(_compact(cell) for table in office.tables for cell in table)
-    expected = [collections.Counter(filter(None, map(_compact, table))) for table in tables]
-    # A picture may stand for a table; the form decides whether that is allowed.
-    in_pictures = min(max(len(tables) - len(office.tables), 0), office.pictures)
+    expected = [collections.Counter(filter(None, map(_compact, table))) for table in report.tables]
+    # A picture that is not one of the report's own may stand for a table; the form decides whether
+    # that is allowed.
+    missing_tables = max(len(report.tables) - len(office.tables), 0)
+    in_pictures = min(missing_tables, max(office.pictures - report.pictures, 0))
     expected.sort(key=lambda cells: (cells & actual).total() / max(cells.total(), 1))
     lost = sum(expected[in_pictures:], collections.Counter()) - actual
     return list(lost.elements())
@@ -345,13 +351,13 @@ def _check_rendering(
         findings.block("page-overflow", f"{name} takes {len(pages)} pages; the form allows {limit}")
     if len(pages) != len(current.pdf_pages):
         findings.warn("page-count", f"{name} takes {len(pages)} pages and report.pdf {len(current.pdf_pages)}")
-    outside = [*_undrawn_texts(office, pages), *_words_past_the_edge(pages)]
+    outside = [*_undrawn_texts(office, pages), *_undrawn_headers(office, pages), *_words_past_the_edge(pages)]
     if outside:
         one_sheet = limit is not None and office.slides is not None
         code = "page-overflow" if one_sheet else "clipped"
         findings.block(code, f"{name} has text outside the page or not drawn: {_examples(outside)}")
     known = _compact("".join([*office.paragraphs, *itertools.chain(*office.tables)]))
-    drawn_words = _drawn_words(rendering, known)
+    drawn_words = _drawn_words(rendering, known + _compact("".join(office.header_texts)))
     cut = [
         *_texts_past_their_box(office, pages),
         *_texts_cut_by_their_row(office, pages),
@@ -376,6 +382,11 @@ def _undrawn_texts(office: office_files.OfficeFile, pages: Sequence[pdf_reader.P
     return [text for text in texts if _letters([text]) not in drawn] or ["".join(missing.elements())]
 
 
+def _undrawn_headers(office: office_files.OfficeFile, pages: Sequence[pdf_reader.Page]) -> list[str]:
+    drawn = _letters(word.text for page in pages for word in page.words)
+    return [text for text, is_sure in office.header_texts.items() if is_sure and _letters([text]) not in drawn]
+
+
 def _letters(texts: Iterable[str]) -> str:
     folded = unicodedata.normalize("NFKC", "".join(texts)).casefold()
     return "".join(filter(str.isalnum, folded))
@@ -392,17 +403,21 @@ def _words_past_the_edge(pages: Sequence[pdf_reader.Page]) -> list[str]:
     ]
 
 
-def _find_text(text: str, page: pdf_reader.Page, top: float = 0) -> list[pdf_reader.Word]:
-    """Return the words that draw a text, choosing the place closest to a height on the page."""
+def _places_of(text: str, page: pdf_reader.Page) -> list[list[pdf_reader.Word]]:
+    """Return the runs of whole words that spell a text, in the order in which the page draws them."""
     compact = _compact(text)
-    owners = [word for word in page.words for _ in _compact(word.text)]
-    drawn = _compact("".join(word.text for word in page.words))
-    places = []
-    start = drawn.find(compact) if compact else -1
-    while start >= 0:
-        places.append(owners[start:start + len(compact)])
-        start = drawn.find(compact, start + 1)
-    return min(places, key=lambda words: abs(words[0].top - top), default=[])
+    if not compact:
+        return []
+    words = [word for word in page.words if _compact(word.text)]
+    lengths = [len(_compact(word.text)) for word in words]
+    drawn = "".join(_compact(word.text) for word in words)
+    # The number of words before each offset at which a word starts or ends.
+    edges = {offset: count for count, offset in enumerate(itertools.accumulate(lengths, initial=0))}
+    return [
+        words[count:edges[offset + len(compact)]]
+        for offset, count in edges.items()
+        if offset + len(compact) in edges and drawn.startswith(compact, offset)
+    ]
 
 
 def _texts_past_their_box(office: office_files.OfficeFile, pages: Sequence[pdf_reader.Page]) -> list[str]:
@@ -412,10 +427,23 @@ def _texts_past_their_box(office: office_files.OfficeFile, pages: Sequence[pdf_r
         if box.slide > len(pages):
             continue
         for text in box.paragraphs:
-            words = _find_text(text, pages[box.slide - 1], box.top)
-            if any(not box.top <= word.middle <= box.bottom for word in words):
+            places = _places_of(text, pages[box.slide - 1])
+            if places and _lines_past_the_box(box, places):
                 found.append(text)
     return found
+
+
+def _lines_past_the_box(box: office_files.TextBox, places: Sequence[Sequence[pdf_reader.Word]]) -> bool:
+    """Judge the place that lies in the box with the most words, then the one closest to its upper edge."""
+
+    def closeness(words: Sequence[pdf_reader.Word]) -> tuple[int, float]:
+        inside = sum(
+            box.left <= (word.left + word.right) / 2 <= box.right and box.top <= word.middle <= box.bottom
+            for word in words
+        )
+        return inside, -abs(words[0].top - box.top)
+
+    return any(not box.top <= word.middle <= box.bottom for word in max(places, key=closeness))
 
 
 def _texts_cut_by_their_row(office: office_files.OfficeFile, pages: Sequence[pdf_reader.Page]) -> list[str]:
@@ -423,7 +451,8 @@ def _texts_cut_by_their_row(office: office_files.OfficeFile, pages: Sequence[pdf
     found = []
     for row in office.fixed_rows:
         for text in row.paragraphs:
-            words = next(filter(None, (_find_text(text, page) for page in pages)), [])
+            places = next(filter(None, (_places_of(text, page) for page in pages)), [])
+            words = min(places, key=lambda words: words[0].top, default=[])
             needed = max((word.bottom for word in words), default=0) - min((word.top for word in words), default=0)
             if needed * _LETTER_SHARE > row.height:
                 found.append(text)
@@ -550,7 +579,7 @@ def _font_key(name: str) -> str:
 # The reviewer's look at the pages
 
 
-def _check_review(path: Path, page_count: int, findings: _Findings) -> None:
+def _check_review(path: Path, page_count: int, renderer: str, findings: _Findings) -> None:
     if page_count == 0:
         return
     if not path.is_file():
@@ -559,7 +588,15 @@ def _check_review(path: Path, page_count: int, findings: _Findings) -> None:
     if path.stat().st_mtime_ns < max(report.stat().st_mtime_ns for report in path.parents[1].glob("report.*")):
         findings.block("review-missing", f"{path.name} is older than the files of the round; look at the pages again")
         return
-    entries = _read_object(path).get("pages")
+    review = _read_object(path)
+    if review.get("renderer") != renderer:
+        findings.block(
+            "review-missing",
+            f"{path.name} is about pictures of renderer {review.get('renderer')!r}, but this check used "
+            f"{renderer!r}; look at the new pictures",
+        )
+        return
+    entries = review.get("pages")
     if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
         raise ValueError(f"{path.name}: pages must be a list of objects")
     verdicts = {entry.get("page"): entry.get("verdict") for entry in entries}

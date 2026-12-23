@@ -64,7 +64,7 @@ metadata:
 | `confidential` | 대외비 |
 | `external` | 외부 배포용. 사용자가 요청할 때만 `--mark-confidential`로 `CONFIDENTIAL` 바닥글을 넣는다 |
 
-문서분류는 표지의 마지막 줄과 왼쪽 바닥글만 바꾼다. 문구는 `brand_profile.json`의 `classifications`에 있다.
+문서분류는 표지의 마지막 줄과 왼쪽 바닥글만 바꾼다. 문구는 `brand_profile.json`의 `classifications`에 있다. 표지 문구, 머리글·바닥글, CSS나 `--set` 값에 `CONFIDENTIAL`을 직접 적으면 거절하고, `--mark-confidential`을 준 때만 받는다. 문서 제목은 검사하지 않는다.
 
 ## 문서 만들기 (`build` → `finalize`)
 호출한 프로젝트의 루트에서 이 스킬 폴더의 `scripts/rfm.py`를 절대 경로로 실행한다. 회차는 `temp/rfm-work/<원고 이름>/<번호>/`에, 확정한 문서만 `Generation_docs/`에 생긴다.
@@ -77,9 +77,9 @@ metadata:
    ```
    `blocks`가 있거나 문서를 고쳤으면 다시 `build`한다. 앞 회차는 바뀌지 않는다. 회차 폴더의 문서를 직접 고치지 않는다.
 3. `finalize <회차> --subject <제목>`을 실행한다. 처음에는 쪽 그림을 본 기록이 없어 `review-missing`으로 막힌다.
-4. 결과의 `pages`에 있는 쪽 그림을 모두 직접 보고 회차의 `rfm/export_review.json`에 쪽마다 `ok`, `clipped`, `overlap` 중 하나를 적는다.
+4. 3번 결과의 `check.pages`에 있는 쪽 그림을 모두 직접 보고 회차의 `rfm/export_review.json`에 쪽마다 `ok`, `clipped`, `overlap` 중 하나를 적는다. `renderer`에는 같은 결과의 `check.renderer`를 옮긴다. `build`의 초안 그림은 LibreOffice가 그린 것이라 Word·PowerPoint의 최종 그림을 대신하지 못한다.
    ```json
-   {"schema_version": 1, "reviewer": "<에이전트>", "pages": [{"page": 1, "verdict": "ok"}, {"page": 2, "verdict": "clipped", "note": "표 끝 행"}]}
+   {"schema_version": 1, "reviewer": "<에이전트>", "renderer": "office", "pages": [{"page": 1, "verdict": "ok"}, {"page": 2, "verdict": "clipped", "note": "표 끝 행"}]}
    ```
 5. 모두 `ok`면 `finalize`를 다시 실행한다. `package`가 정식 폴더다. 결함이 있으면 원고나 양식을 고쳐 2번부터 새 회차로 한다. 사용자가 간섭 없는 원본도 원하면 `--with-plain`을 준다. 윤문 전 원고를 `kami-ko`만으로 렌더한 결과가 `rfm/plain/`에 들어간다.
 6. 사용자에게 보이고 승인받은 뒤 `publish-check`를 실행한다. 이 스킬은 문서를 다른 폴더로 복사하지 않는다. 복사는 호출한 프로젝트가 한다.
@@ -92,12 +92,12 @@ metadata:
 DOCX·PPTX를 HTML·PDF·양식과 대조한다. `build`는 초안 검사를, `finalize`는 최종 검사를 스스로 한다. 검사만 다시 할 때 `export-check <회차> [--final]`을 쓴다. 회차 폴더의 구성은 `scripts/document_rounds.py`와 `scripts/export_check.py` 첫머리에 있다.
 
 1. 초안은 LibreOffice로, 최종본은 Windows Word·PowerPoint로 렌더한다. Office가 없으면 LibreOffice로 대신하고, 둘 다 없으면 파일 구조만 검사한다. 두 경우 모두 경고한다.
-2. 최종 검사는 `rfm/export_review.json`을 요구한다. 기록이 그 회차의 `report.*`보다 오래됐으면 받지 않는다.
+2. 최종 검사는 `rfm/export_review.json`을 요구한다. 기록이 그 회차의 `report.*`보다 오래됐거나 `renderer`가 이번 검사와 다르면 받지 않는다.
 3. `blocks`가 있으면 종료 코드 2다. 원인을 고치고 다시 검사한다. `warnings`는 사용자에게 알린다.
 
 | 구분 | 코드 |
 |---|---|
-| 차단 | `unreadable` 열리지 않음 · `content-missing` 내용 누락 · `table-as-image` 고칠 표가 그림 · `orientation` 용지 방향 · `page-overflow` 한 장 양식(`page_limit`) 넘침 · `clipped` 잘림 · `overlap` 겹침 · `font-substituted` 한글 글꼴이 바뀜 · `review-missing` 쪽 그림을 본 기록이 없거나 오래됨(최종만) |
+| 차단 | `unreadable` 열리지 않음 · `content-missing` 내용 누락 · `table-as-image` 고칠 표가 그림 · `orientation` 용지 방향 · `page-overflow` 한 장 양식(`page_limit`) 넘침 · `clipped` 잘림 · `overlap` 겹침 · `font-substituted` 한글 글꼴이 바뀜 · `review-missing` 쪽 그림을 본 기록이 없거나 오래됐거나 다른 렌더러의 그림을 봄(최종만) |
 | 경고 | `page-count` PDF와 쪽수가 다름 · `font-not-embedded` 글꼴이 파일에 없음 · `latin-font-substituted` 영문·숫자 글꼴이 바뀜 · `office-missing` · `renderer-missing` |
 
 poppler-utils(`pdftotext`, `pdftocairo`, `pdffonts`, `pdftoppm`)와 `kami-ko`의 글꼴이 필요하다. WSL·Linux에서 실행한다.

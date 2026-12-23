@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import posixpath
 import re
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -34,9 +35,11 @@ class UnreadableFileError(ValueError):
 
 @dataclasses.dataclass(frozen=True)
 class TextBox:
-    """A PPTX text box; the vertical edges are in points from the top of the slide."""
+    """A PPTX text box; the edges are in points from the top left corner of the slide."""
 
     slide: int
+    left: float
+    right: float
     top: float
     bottom: float
     paragraphs: tuple[str, ...]
@@ -57,13 +60,15 @@ class OfficeFile:
     Attributes:
         paragraphs: Text outside editable tables, in document order, footnotes last.
         tables: The cell texts of each editable table.
+        header_texts: Text of the DOCX headers and footers in use, without page numbers and other
+            fields; the value says whether a page is sure to show it.
         math: Text of the formulas, which is not part of the paragraphs.
         pictures: Number of pictures.
         orientations: "portrait" or "landscape" per section, or one value for all slides.
         slides: Number of slides; None for a DOCX.
         text_boxes: Text boxes whose place on the slide is known.
         table_bottoms: Lower edge of each PPTX table as a share of the slide height.
-        fixed_rows: Table rows with an exact height.
+        fixed_rows: Table rows with an exact height, those of headers and footers included.
         fonts_by_character: The fonts asked for wherever a character occurs.
         hangul_fonts: The fonts asked for by text with Hangul.
         embedded_fonts: The fonts inside the file.
@@ -71,6 +76,7 @@ class OfficeFile:
 
     paragraphs: list[str] = dataclasses.field(default_factory=list)
     tables: list[list[str]] = dataclasses.field(default_factory=list)
+    header_texts: dict[str, bool] = dataclasses.field(default_factory=dict)
     math: str = ""
     pictures: int = 0
     orientations: list[str] = dataclasses.field(default_factory=list)
@@ -117,6 +123,15 @@ def _orientation(width: str, height: str) -> str:
     return "landscape" if int(width) > int(height) else "portrait"
 
 
+def _targets(relations: ET.Element, folder: str) -> dict[str, str]:
+    """Return the names of the parts that the relations of a part in a folder point to, by ID."""
+    return {
+        relation.attrib["Id"]: posixpath.normpath(posixpath.join("/", folder, relation.attrib["Target"]))[1:]
+        for relation in relations.iter(f"{_REL}Relationship")
+        if relation.get("TargetMode") != "External"
+    }
+
+
 def _theme_fonts(theme: ET.Element | None) -> dict[str, str]:
     """Return the typefaces of a theme by the names that text uses for them."""
     names: dict[str, str] = {}
@@ -140,11 +155,14 @@ def _theme_fonts(theme: ET.Element | None) -> dict[str, str]:
 def _read_docx(trees: dict[str, ET.Element]) -> OfficeFile:
     result = OfficeFile()
     theme = next((tree for name, tree in trees.items() if name.startswith("word/theme/")), None)
-    reader = _DocxReader(result, _DocxFonts(trees.get("word/styles.xml"), _theme_fonts(theme)))
+    fonts = _DocxFonts(trees.get("word/styles.xml"), _theme_fonts(theme))
+    reader = _DocxReader(result, fonts)
     document = trees["word/document.xml"]
     reader.read(document, None, ())
     if "word/footnotes.xml" in trees:
         reader.read(trees["word/footnotes.xml"], None, ())
+    for part, is_sure in _headers_in_use(trees).items():
+        _read_header(trees[part], result, fonts, is_sure=is_sure)
     for size in document.iter(f"{_W}pgSz"):
         result.orientations.append(_orientation(size.attrib[f"{_W}w"], size.attrib[f"{_W}h"]))
     result.pictures = sum(1 for _ in document.iter(f"{_A}blip"))
@@ -154,6 +172,51 @@ def _read_docx(trees: dict[str, ET.Element]) -> OfficeFile:
             if any(child.tag.startswith(f"{_W}embed") for child in font):
                 result.embedded_fonts.add(font.attrib[f"{_W}name"])
     return result
+
+
+def _headers_in_use(trees: dict[str, ET.Element]) -> dict[str, bool]:
+    """Return the header and footer parts that pages may show, and whether a page is sure to."""
+    if "word/_rels/document.xml.rels" not in trees:
+        return {}
+    targets = _targets(trees["word/_rels/document.xml.rels"], "word")
+    has_even = "word/settings.xml" in trees and _is_on(trees["word/settings.xml"], "evenAndOddHeaders")
+    found: dict[str, bool] = {}
+    # A section without a reference of its own uses the one of the section before it.
+    current: dict[tuple[str, str], str] = {}
+    for number, section in enumerate(trees["word/document.xml"].iter(f"{_W}sectPr")):
+        for tag in (f"{_W}headerReference", f"{_W}footerReference"):
+            for reference in section.findall(tag):
+                current[tag, reference.attrib[f"{_W}type"]] = targets[reference.attrib[f"{_R}id"]]
+        has_first = _is_on(section, "titlePg")
+        start = section.find(f"{_W}type")
+        # Such a section may lie on a page that shows the header of the section before it.
+        shares_page = number > 0 and start is not None and start.get(f"{_W}val") in ("continuous", "nextColumn")
+        for (_, pages), part in current.items():
+            if (pages == "first" and not has_first) or (pages == "even" and not has_even):
+                continue
+            is_sure = not shares_page and (pages == "first" or not (has_first or has_even))
+            found[part] = found.get(part, False) or is_sure
+    return found
+
+
+def _is_on(element: ET.Element, name: str) -> bool:
+    switch = element.find(f"{_W}{name}")
+    return switch is not None and switch.get(f"{_W}val") not in ("0", "false", "off")
+
+
+def _read_header(part: ET.Element, result: OfficeFile, fonts: _DocxFonts, *, is_sure: bool) -> None:
+    """Add the text, fonts and fixed rows of a header or footer; its text is not part of the body."""
+    header = OfficeFile(fonts_by_character=result.fonts_by_character, hangul_fonts=result.hangul_fonts)
+    _DocxReader(header, fonts, cut_fields=True).read(part, None, ())
+    for text in _lines([*header.paragraphs, *itertools.chain(*header.tables)]):
+        result.header_texts[text] = result.header_texts.get(text, False) or is_sure
+    for row in header.fixed_rows:
+        # A line with a page number is found on the page only by the parts around the number.
+        result.fixed_rows.append(FixedRow(row.height, (*row.paragraphs, *_lines(row.paragraphs))))
+
+
+def _lines(paragraphs: Iterable[str]) -> list[str]:
+    return [line for paragraph in paragraphs for line in paragraph.split("\n") if line.strip()]
 
 
 class _DocxFonts:
@@ -206,11 +269,17 @@ class _DocxFonts:
 
 
 class _DocxReader:
-    """Collects paragraphs and tables into an OfficeFile."""
+    """Collects paragraphs and tables into an OfficeFile.
 
-    def __init__(self, result: OfficeFile, fonts: _DocxFonts) -> None:
+    With `cut_fields`, a line break stands for each field, whose stored result (a page number, for
+    example) may differ from what a page shows.
+    """
+
+    def __init__(self, result: OfficeFile, fonts: _DocxFonts, *, cut_fields: bool = False) -> None:
         self._result = result
         self._fonts = fonts
+        self._cut_fields = cut_fields
+        self._open_fields = 0
 
     def read(self, element: ET.Element, cell: list[str] | None, styles: tuple[str, ...]) -> None:
         """Read the blocks inside an element; paragraphs go to the given table cell, if any."""
@@ -257,11 +326,18 @@ class _DocxReader:
                 self.read(child, None, ())
             elif child.tag == f"{_W}r" and child.find(f"{_W}rPr/{_W}vanish") is None:
                 text = "".join(_docx_run_text(child))
-                pieces.append(text)
+                pieces.append("\n" if self._is_in_field(child) and self._cut_fields else text)
                 self._result.add_fonts(text, *self._fonts.of_run(child, styles))
                 self._read_runs(child, pieces, styles)
+            elif child.tag == f"{_W}fldSimple" and self._cut_fields:
+                pieces.append("\n")
             elif child.tag != f"{_W}r":
                 self._read_runs(child, pieces, styles)
+
+    def _is_in_field(self, run: ET.Element) -> bool:
+        marks = [mark.get(f"{_W}fldCharType") for mark in run.findall(f"{_W}fldChar")]
+        self._open_fields += marks.count("begin") - marks.count("end")
+        return bool(marks) or self._open_fields > 0
 
 
 def _own(element: ET.Element, tag: str) -> Iterator[ET.Element]:
@@ -292,15 +368,11 @@ def _read_pptx(trees: dict[str, ET.Element]) -> OfficeFile:
         raise KeyError("sldSz")
     result.orientations = [_orientation(size.attrib["cx"], size.attrib["cy"])]
     theme = _theme_fonts(trees.get("ppt/theme/theme1.xml"))
-    targets = {
-        relation.attrib["Id"]: posixpath.normpath(posixpath.join("ppt", relation.attrib["Target"]))
-        for relation in trees["ppt/_rels/presentation.xml.rels"].iter(f"{_REL}Relationship")
-        if relation.get("TargetMode") != "External"
-    }
+    targets = _targets(trees["ppt/_rels/presentation.xml.rels"], "ppt")
     slides = presentation.findall(f"{_P}sldIdLst/{_P}sldId")
     result.slides = len(slides)
     for number, slide in enumerate(slides, 1):
-        tree = trees[targets[slide.attrib[f"{_R}id"]].removeprefix("/")]
+        tree = trees[targets[slide.attrib[f"{_R}id"]]]
         _PptxSlideReader(result, number, int(size.attrib["cy"]), theme).read(tree, in_group=False)
         result.pictures += sum(1 for _ in tree.iter(f"{_P}pic"))
         result.math += "".join(text.text or "" for text in tree.iter(f"{_M}t"))
@@ -343,9 +415,10 @@ class _PptxSlideReader:
         extent = place.find(f"{_A}ext") if place is not None else None
         if offset is None or extent is None or in_group or turned:
             return
-        top, height = int(offset.attrib["y"]), int(extent.attrib["cy"])
+        left, top = int(offset.attrib["x"]), int(offset.attrib["y"])
+        edges = (left, left + int(extent.attrib["cx"]), top, top + int(extent.attrib["cy"]))
         self._result.text_boxes.append(
-            TextBox(self._number, top / _EMU_PER_PT, (top + height) / _EMU_PER_PT, tuple(paragraphs))
+            TextBox(self._number, *(edge / _EMU_PER_PT for edge in edges), tuple(paragraphs))
         )
 
     def _read_frame(self, frame: ET.Element, *, in_group: bool) -> None:
