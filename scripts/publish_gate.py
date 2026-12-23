@@ -1,4 +1,4 @@
-"""Final publication gate (e.g., REPORTS_FINAL/) enforcing Culture-aware mandatory conditions."""
+"""Final publication gate enforcing Culture-aware mandatory conditions. It copies nothing."""
 from __future__ import annotations
 
 import json
@@ -7,6 +7,8 @@ from typing import Any
 
 
 _GATED_DELIVER_WARN_CHECKS = ("visuals_coverage", "table_svg_coverage")
+# These forms consist of tables, so they need no pictures.
+_TABLE_ONLY_FORMS = ("minutes", "work-summary")
 
 
 def _collect_deliver_warnings(deliver_obj: Any) -> list[dict[str, str]]:
@@ -27,6 +29,20 @@ def _collect_deliver_warnings(deliver_obj: Any) -> list[dict[str, str]]:
                 }
             )
     return warnings
+
+
+def _not_applicable_checks(build_json_path: Path) -> set[str]:
+    """Return the deliver checks that the form of the document, rfm/form.json beside build.json, rules out."""
+    form_path = build_json_path.parent / "rfm/form.json"
+    if not form_path.is_file():
+        return set()
+    form = json.loads(form_path.read_text(encoding="utf-8"))
+    checks = set()
+    if form.get("tables") == "native":
+        checks.add("table_svg_coverage")
+    if form.get("id") in _TABLE_ONLY_FORMS:
+        checks.add("visuals_coverage")
+    return checks
 
 
 def refuse_retired_policy(policy_path: Path) -> None:
@@ -58,6 +74,7 @@ def evaluate_publish_gate(
                 "user_approved": bool(user_approved),
             },
             "deliver_warnings": [],
+            "deliver_warnings_not_applicable": [],
             "unresolved_aborts": [],
         }
 
@@ -79,7 +96,9 @@ def evaluate_publish_gate(
         verdict = deliver_obj.get("verdict", "missing deliver") if isinstance(deliver_obj, dict) else "missing deliver"
         reasons.append(f"kami-ko delivery gate not ready (deliver.ready != true: {verdict})")
 
-    deliver_warnings = _collect_deliver_warnings(deliver_obj)
+    not_applicable = _not_applicable_checks(build_json_path)
+    found_warnings = _collect_deliver_warnings(deliver_obj)
+    deliver_warnings = [item for item in found_warnings if item["check"] not in not_applicable]
     override_reason = (
         allow_deliver_warn_reason.strip()
         if isinstance(allow_deliver_warn_reason, str)
@@ -140,6 +159,7 @@ def evaluate_publish_gate(
             "user_approved": bool(user_approved),
         },
         "deliver_warnings": deliver_warnings,
+        "deliver_warnings_not_applicable": [item for item in found_warnings if item["check"] in not_applicable],
         "unresolved_aborts": unresolved_aborts,
     }
     if override_reason:

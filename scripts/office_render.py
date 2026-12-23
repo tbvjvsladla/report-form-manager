@@ -13,7 +13,6 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-KAMI_FONTS = Path(__file__).resolve().parents[2] / "kami-ko/assets/fonts"
 _OFFICE_MISSING_EXIT = 3
 _CLOSE_TIMEOUT_S = 30
 
@@ -29,11 +28,12 @@ class OfficeMissingError(RuntimeError):
 # LibreOffice
 
 
-def render_with_libreoffice(program: str, source: Path, folder: Path, timeout_s: int) -> Path:
+def render_with_libreoffice(program: str, fonts: Path, source: Path, folder: Path, timeout_s: int) -> Path:
     """Export a file to PDF with the fonts of kami-ko and a profile of our own.
 
     Args:
         program: Path of soffice.
+        fonts: Folder of the fonts of kami-ko.
         source: DOCX or PPTX file. LibreOffice opens a copy of it.
         folder: Where the copy and the PDF go.
         timeout_s: Seconds before LibreOffice is stopped.
@@ -50,7 +50,7 @@ def render_with_libreoffice(program: str, source: Path, folder: Path, timeout_s:
             f"-env:UserInstallation={profile.as_uri()}",
             *("--headless", "--convert-to", "pdf", "--outdir", str(folder), str(copy)),
         ]
-        environment = {**os.environ, "FONTCONFIG_FILE": str(_write_fontconfig(cache))}
+        environment = {**os.environ, "FONTCONFIG_FILE": str(_write_fontconfig(cache, fonts))}
         try:
             done = _run(command, timeout_s, environment)
         except subprocess.TimeoutExpired as exc:
@@ -63,12 +63,12 @@ def render_with_libreoffice(program: str, source: Path, folder: Path, timeout_s:
     return pdf
 
 
-def _write_fontconfig(cache: Path) -> Path:
+def _write_fontconfig(cache: Path, fonts: Path) -> Path:
     path = cache / "fonts.conf"
     path.write_text(
         '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig>'
         '<include ignore_missing="yes">/etc/fonts/fonts.conf</include>'
-        f"<dir>{escape(str(KAMI_FONTS))}</dir><cachedir>{escape(str(cache / 'fontconfig'))}</cachedir></fontconfig>",
+        f"<dir>{escape(str(fonts))}</dir><cachedir>{escape(str(cache / 'fontconfig'))}</cachedir></fontconfig>",
         encoding="utf-8",
     )
     return path

@@ -1,10 +1,10 @@
 ---
 name: report-form-manager
-description: "독립 보고서 양식·윤문 관리 스킬. 2계층 설정(user_config/backend_config)과 멀티 회사 Culture Layer(active_culture)를 지원하며, (1) im-not-ai 기반 호스트 LLM 윤문 오케스트레이션(prepare -> LLM -> polish)·국소 복원·5축/수치 보존 게이트, (2) 프로젝트별 도메인 기술용어 교정 학습·불확실 용어 검토 플래그, (3) 회사 양식(간섭 계층 L1~L4)과 문서분류를 합성한 --form-spec 및 Fail-Closed 발행 게이트를 제공한다."
+description: "독립 보고서 양식·윤문 관리 스킬. 2계층 설정(user_config/backend_config)과 멀티 회사 Culture Layer(active_culture)를 지원하며, (1) im-not-ai 기반 호스트 LLM 윤문 오케스트레이션(prepare -> LLM -> polish)·국소 복원·5축/수치 보존 게이트, (2) 프로젝트별 도메인 기술용어 교정 학습·불확실 용어 검토 플래그, (3) 회사 양식(간섭 계층 L1~L4)과 문서분류를 합성한 --form-spec, 회차 렌더(build)·확정(finalize)과 Fail-Closed 발행 게이트를 제공한다."
 license: MIT
 metadata:
-  version: "0.3.0"
-  runtime: "Python 3.10+ stdlib only (zero external Python dependencies); export-check also runs poppler-utils, LibreOffice and Microsoft Office"
+  version: "0.4.0"
+  runtime: "Python 3.10+ stdlib only (zero external Python dependencies); build, finalize and export-check also run kami-ko, poppler-utils, LibreOffice and Microsoft Office"
   lineage: "2-tier config + multi-culture skeleton + host LLM orchestration over MIT-licensed im-not-ai core"
 ---
 
@@ -18,7 +18,7 @@ metadata:
      - `active_preset`: `conservative` | `balanced` | `assertive` (정규식 티어 + 호스트 LLM 개입 강도 통합 제어)
      - `style_profile`: `bullet-concise` (개조식 보고서, C-2 불릿 보존) | `narrative` (서술형 논문·장문)
      - `active_culture`: `<company_slug>` (`culture/local/<slug>/` 로드) | `null` (또는 `none` → 도메인 특화 레이어 OFF)
-     - `export_tools`: 내보내기 검사에 쓸 `libreoffice`, `powershell`의 경로와 `timeout_s`. 값이 없으면 PATH에서 찾고, `none`이면 없는 것으로 본다
+     - `export_tools`: `kami_ko`, `libreoffice`, `powershell`의 경로와 검사 `timeout_s`. `kami_ko`가 없으면 이 스킬 옆의 `kami-ko`, 그다음 PATH에서 찾는다. 나머지는 값이 없으면 PATH에서 찾고, `none`이면 없는 것으로 본다
 2. **백엔드·불변 계약 (`configs/backend_config.yaml` 추적)**:
    - `style_profiles`, `presets` (`deterministic_tiers` + `llm_intervention` + 변경률 임계값), `preservation`, `terminology`, `overlay`, `publish_gate`.
 
@@ -66,19 +66,41 @@ metadata:
 
 문서분류는 표지의 마지막 줄과 왼쪽 바닥글만 바꾼다. 문구는 `brand_profile.json`의 `classifications`에 있다.
 
+## 문서 만들기 (`build` → `finalize`)
+호출한 프로젝트의 루트에서 이 스킬 폴더의 `scripts/rfm.py`를 절대 경로로 실행한다. 회차는 `temp/rfm-work/<원고 이름>/<번호>/`에, 확정한 문서만 `Generation_docs/`에 생긴다.
+
+1. 윤문을 마치고 원고 옆에 `facts.json`(원고의 문장·수치·표를 옮긴 대조 자료)을 둔다. 형식은 `kami-ko`의 `references/facts.md`에 있다.
+2. 위 절차로 양식과 문서분류를 고르고 한 줄로 알린 뒤 한 회차를 만든다.
+   ```bash
+   python3 -B <스킬 폴더>/scripts/rfm.py build polished.md --original source.md --polish-report polish_report.json \
+     --form report --classification internal --set subtitle="부제"
+   ```
+   `blocks`가 있거나 문서를 고쳤으면 다시 `build`한다. 앞 회차는 바뀌지 않는다. 회차 폴더의 문서를 직접 고치지 않는다.
+3. `finalize <회차> --subject <제목>`을 실행한다. 처음에는 쪽 그림을 본 기록이 없어 `review-missing`으로 막힌다.
+4. 결과의 `pages`에 있는 쪽 그림을 모두 직접 보고 회차의 `rfm/export_review.json`에 쪽마다 `ok`, `clipped`, `overlap` 중 하나를 적는다.
+   ```json
+   {"schema_version": 1, "reviewer": "<에이전트>", "pages": [{"page": 1, "verdict": "ok"}, {"page": 2, "verdict": "clipped", "note": "표 끝 행"}]}
+   ```
+5. 모두 `ok`면 `finalize`를 다시 실행한다. `package`가 정식 폴더다. 결함이 있으면 원고나 양식을 고쳐 2번부터 새 회차로 한다. 사용자가 간섭 없는 원본도 원하면 `--with-plain`을 준다. 윤문 전 원고를 `kami-ko`만으로 렌더한 결과가 `rfm/plain/`에 들어간다.
+6. 사용자에게 보이고 승인받은 뒤 `publish-check`를 실행한다. 이 스킬은 문서를 다른 폴더로 복사하지 않는다. 복사는 호출한 프로젝트가 한다.
+
+- 원고 머리에 `date`가 있으면 `author`도 있어야 하고 회사 양식이 필요하다. 아니면 DOCX에 날짜가 빠져 대조가 실패하므로 렌더 전에 멈춘다.
+- `composer`가 있는 L4 양식이 아니면 원고에 PNG·JPG 그림을 넣지 않는다. `facts.json`과의 대조가 실패한다. 그림은 `kami-visual`로 넣는다.
+- 회사가 꺼져 있으면 L0이다. `--form`과 `--classification`을 주지 않는다.
+
 ## 내보내기 검사
-DOCX·PPTX를 HTML·PDF·양식과 대조한다. 초안마다 `export-check <회차>`를, 확정 전에 `export-check <회차> --final`을 실행한다. 회차 폴더의 구성은 `scripts/export_check.py` 첫머리에 있다.
+DOCX·PPTX를 HTML·PDF·양식과 대조한다. `build`는 초안 검사를, `finalize`는 최종 검사를 스스로 한다. 검사만 다시 할 때 `export-check <회차> [--final]`을 쓴다. 회차 폴더의 구성은 `scripts/document_rounds.py`와 `scripts/export_check.py` 첫머리에 있다.
 
 1. 초안은 LibreOffice로, 최종본은 Windows Word·PowerPoint로 렌더한다. Office가 없으면 LibreOffice로 대신하고, 둘 다 없으면 파일 구조만 검사한다. 두 경우 모두 경고한다.
-2. `--final` 전에 `rfm/export_pages/`의 쪽 그림을 모두 직접 보고 `rfm/export_review.json`에 쪽마다 `ok`, `clipped`, `overlap` 중 하나를 적는다. 검사를 다시 돌리면 그림이 바뀌므로 문서를 고쳤으면 다시 보고 적는다.
+2. 최종 검사는 `rfm/export_review.json`을 요구한다. 기록이 그 회차의 `report.*`보다 오래됐으면 받지 않는다.
 3. `blocks`가 있으면 종료 코드 2다. 원인을 고치고 다시 검사한다. `warnings`는 사용자에게 알린다.
 
 | 구분 | 코드 |
 |---|---|
-| 차단 | `unreadable` 열리지 않음 · `content-missing` 내용 누락 · `table-as-image` 고칠 표가 그림 · `orientation` 용지 방향 · `page-overflow` 한 장 양식(`page_limit`) 넘침 · `clipped` 잘림 · `overlap` 겹침 · `font-substituted` 한글 글꼴이 바뀜 · `review-missing` 쪽 그림을 본 기록 없음(최종만) |
+| 차단 | `unreadable` 열리지 않음 · `content-missing` 내용 누락 · `table-as-image` 고칠 표가 그림 · `orientation` 용지 방향 · `page-overflow` 한 장 양식(`page_limit`) 넘침 · `clipped` 잘림 · `overlap` 겹침 · `font-substituted` 한글 글꼴이 바뀜 · `review-missing` 쪽 그림을 본 기록이 없거나 오래됨(최종만) |
 | 경고 | `page-count` PDF와 쪽수가 다름 · `font-not-embedded` 글꼴이 파일에 없음 · `latin-font-substituted` 영문·숫자 글꼴이 바뀜 · `office-missing` · `renderer-missing` |
 
-poppler-utils(`pdftotext`, `pdftocairo`, `pdffonts`, `pdftoppm`)와 이 스킬 옆의 `kami-ko/assets/fonts`가 필요하다. WSL·Linux에서 실행한다.
+poppler-utils(`pdftotext`, `pdftocairo`, `pdffonts`, `pdftoppm`)와 `kami-ko`의 글꼴이 필요하다. WSL·Linux에서 실행한다.
 
 ## 추가 CLI 명령
 ```bash
@@ -90,8 +112,9 @@ python3 -B scripts/rfm.py forms list                              # 회사의 �
 python3 -B scripts/rfm.py form-spec --form report --classification internal --set subtitle="부제" --output form-spec.json
 python3 -B scripts/rfm.py export-check <회차> [--final]            # 내보내기 검사
 # --form을 빼면 report, --classification을 빼면 internal이다. active_culture가 OFF면 안내만 반환하고, 활성이면 Fail-Closed다.
-python3 -B scripts/rfm.py publish-check --build-json out/build.json --polish-report polish_report.json --user-approved
+python3 -B scripts/rfm.py publish-check --build-json <패키지>/build.json --polish-report <패키지>/rfm/polish_report.json --user-approved
 # kami-ko deliver 품질 경고(visuals_coverage / table_svg_coverage)는 기본 Fail-Closed 차단하며, 예외 승인 시에만 --allow-deliver-warn-reason "<사유>"를 전달한다.
+# rfm/form.json이 tables: native면 table_svg_coverage를, 표 위주 양식 minutes·work-summary면 visuals_coverage를 적용하지 않고 deliver_warnings_not_applicable에 적는다.
 ```
 
 ## 슬래시 명령어 (`commands/rfm-*.md`)
@@ -103,4 +126,4 @@ python3 -B scripts/rfm.py publish-check --build-json out/build.json --polish-rep
 | `/rfm-term` | `[research\|add\|list] <표현/지시>` | `commands/rfm-term.md` | 어색한 직역·내부 용어 리서치 → 교정안 제안 → 승인 후 `domain_lexicon.json` 등록 |
 | `/rfm-guideline` | `[show\|add] <표지·문체·구조 지침>` | `commands/rfm-guideline.md` | 회사 공통 표지 CSS·`brand_profile.json`·`report_guidelines.md` 조회·추가 |
 | `/rfm-polish` | `<input.md> [--preset ...]` | `commands/rfm-polish.md` | `rfm.py prepare` → 호스트 LLM 윤문 → `rfm.py polish` + Diff·검토 플래그 리포트 |
-| `/rfm-publish` | `<polished.md> <out_dir>` | `commands/rfm-publish.md` | 양식·문서분류 선택 → Fail-Closed `form-spec` → `kami-ko --form-spec` 렌더링 → 4대 발행 게이트 판정 |
+| `/rfm-publish` | `<polished.md> <title>` | `commands/rfm-publish.md` | 양식·문서분류 선택 → `build` 회차 → 쪽 그림 확인 → `finalize` 패키지 → 발행 게이트 판정 |

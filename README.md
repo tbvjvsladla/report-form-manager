@@ -24,10 +24,11 @@
    - `domain_lexicon.json` 적용: `confirmed` 항목은 자동 치환하고, 문맥 구분이 필요한 `uncertain` 항목은 원문을 유지한 채 검토 플래그(`terminology_review`)만 발행합니다.
    - `im-not-ai` 국소 복원 3종(삽입 쉼표 제거 · 양태 복원 · 어휘 복원)과 문단별 엄격 수치 보존·과변화 롤백 게이트, 5축 `verify_gates`를 실행합니다.
    - 마스킹한 구조 블록을 바이트 단위로 원복하고 Unified Diff와 JSON 리포트를 출력합니다.
-4. **Fail-Closed 오버레이·발행 게이트 (`rfm.py form-spec` → `kami-ko --form-spec` → `rfm.py publish-check`)**:
+4. **회차·확정·발행 게이트 (`rfm.py build` → `rfm.py finalize` → `rfm.py publish-check`)**:
+   - `build`는 호출한 프로젝트의 `temp/rfm-work/`에 한 회차를 `kami-ko`로 렌더하고 초안 검사를 합니다. `finalize`는 최종 검사를 통과한 회차만 `Generation_docs/`의 정식 패키지로 만듭니다. 참고 자료는 패키지의 `rfm/`에 들어갑니다.
    - 회사 프로필, 양식(`--form`), 문서별 값(`--set`), 문서분류(`--classification`) 순으로 합성합니다. 양식이 선언한 계층보다 넓게 간섭하면 거절합니다.
    - 브랜드 프로필이나 로고 파일이 누락·손상되면 기본 양식으로 조용히 폴백하지 않고 즉시 중단(Fail-Closed)합니다.
-   - 최종 발행은 `brand_applied` ∧ `deliver.ready`(`facts.json` 포함) ∧ `deliver_warnings_resolved`(`visuals_coverage`·`table_svg_coverage` 미해소 `WARN` 없음, 또는 명시적 `--allow-deliver-warn-reason`) ∧ `unresolved_aborts == []` ∧ `user_approved` 조건을 모두 충족할 때만 허용합니다.
+   - 최종 발행은 `brand_applied` ∧ `deliver.ready`(`facts.json` 포함) ∧ `deliver_warnings_resolved`(`visuals_coverage`·`table_svg_coverage` 미해소 `WARN` 없음, 또는 명시적 `--allow-deliver-warn-reason`. 편집 가능한 표를 쓰는 양식과 표 위주 양식에는 해당 경고를 적용하지 않습니다) ∧ `unresolved_aborts == []` ∧ `user_approved` 조건을 모두 충족할 때만 허용합니다.
 
 ---
 
@@ -42,7 +43,8 @@ schema_version: 2
 active_preset: assertive      # conservative | balanced | assertive
 style_profile: bullet-concise # bullet-concise | narrative
 active_culture: null          # <company_slug> | null (도메인 특화 OFF)
-# export_tools:               # 내보내기 검사용 프로그램. 없으면 PATH에서 찾는다
+# export_tools:               # 렌더와 검사에 쓸 프로그램. 없으면 PATH에서 찾는다
+#   kami_ko: /path/to/kami-ko # 없으면 이 스킬 옆의 kami-ko를 먼저 찾는다
 #   libreoffice: /path/to/soffice
 #   powershell: none          # none: 이 PC에 없는 것으로 본다
 #   timeout_s: 120
@@ -63,7 +65,7 @@ active_culture: null          # <company_slug> | null (도메인 특화 OFF)
 | `/rfm-term` | `[research\|add\|list] <표현/지시>` | 어색한 직역·내부 용어 리서치 → 교정안 제안 → 승인 후 `domain_lexicon.json` 등록 |
 | `/rfm-guideline` | `[show\|add] <표지·문체·구조 지침>` | 표지 CSS·`brand_profile.json`·`report_guidelines.md` 조회 및 추가 |
 | `/rfm-polish` | `<input.md> [--preset ...]` | 3단계 윤문 실행 + Before/After Diff 및 `terminology_review` 검토 플래그 출력 |
-| `/rfm-publish` | `<polished.md> <out_dir>` | 양식·문서분류 선택 → Fail-Closed `form-spec` → `kami-ko --form-spec` 렌더링 → 4대 발행 게이트 검증 |
+| `/rfm-publish` | `<polished.md> <title>` | 양식·문서분류 선택 → `build` 회차 → 쪽 그림 확인 → `finalize` 패키지 → 4대 발행 게이트 검증 |
 
 ---
 
@@ -91,18 +93,21 @@ python3 -B scripts/rfm.py polish --culture acme \
   --input source.md --candidate-md _work/prep/candidate_masked.md \
   --output _work/polished.md --report _work/polish_report.json --diff _work/polish.diff
 
-# 5. Fail-Closed --form-spec 생성 → kami-ko 렌더링 → 4대 발행 게이트 판정
+# 5. 한 회차를 렌더하고 초안 검사 (원고 옆에 facts.json이 있어야 한다)
+#    5와 6은 호출한 프로젝트의 루트에서 scripts/rfm.py의 절대 경로로 실행한다. 회차와 패키지가 그 폴더에 생긴다
 #    forms list로 양식과 필요한 값을 확인하고, 문서분류는 internal(기본) | confidential | external 중에서 고른다
 python3 -B scripts/rfm.py forms list --culture acme
-python3 -B scripts/rfm.py form-spec --culture acme --form report --classification external \
-  --set subtitle="1분기 운영 현황" --output _work/form-spec.json
-kami-ko report _work/polished.md _work/out --form-spec _work/form-spec.json
-python3 -B scripts/rfm.py publish-check --culture acme \
-  --build-json _work/out/build.json --polish-report _work/polish_report.json --user-approved
+python3 -B scripts/rfm.py build _work/polished.md --culture acme \
+  --original source.md --polish-report _work/polish_report.json \
+  --form report --classification external --set subtitle="1분기 운영 현황"
 
-# 6. 회차 폴더의 DOCX·PPTX를 내보내기 전에 검사 (SKILL.md의 「내보내기 검사」)
-python3 -B scripts/rfm.py export-check _work/round            # 초안: LibreOffice
-python3 -B scripts/rfm.py export-check _work/round --final    # 최종: Windows Word·PowerPoint
+# 6. 최종 검사 → 쪽 그림을 보고 rfm/export_review.json 작성 → 다시 실행하면 정식 패키지 (SKILL.md의 「문서 만들기」)
+python3 -B scripts/rfm.py finalize temp/rfm-work/polished/01 --culture acme --subject "1분기 운영 보고"
+
+# 7. 사용자 승인 뒤 발행 게이트 판정. 문서를 복사하지는 않는다
+python3 -B scripts/rfm.py publish-check --culture acme \
+  --build-json Generation_docs/<패키지>/build.json \
+  --polish-report Generation_docs/<패키지>/rfm/polish_report.json --user-approved
 ```
 
 ---

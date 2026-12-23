@@ -5,7 +5,8 @@
       facts.json               tables named by report[].tables or slides[].tables are the ones shown
       rfm/form.json            the form; `outputs`, `tables`, `orientation` and `page_limit` are read
       rfm/export_review.json   {schema_version, reviewer, pages: [{page, verdict, note?}]}, verdict is
-                               "ok", "clipped" or "overlap"; read for the final check only
+                               "ok", "clipped" or "overlap"; read for the final check only, and
+                               refused when it is older than a report.* file
       rfm/export_check.json    the result, written here
       rfm/export_pages/        one picture per rendered page, for the reviewer
 
@@ -26,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import glyph_outlines
+import kami_ko
 import office_files
 import office_render
 import pdf_reader
@@ -34,7 +36,7 @@ import report_html
 OFFICE_KINDS = ("docx", "pptx")
 _VERDICTS = ("ok", "clipped", "overlap")
 _DEFAULT_TIMEOUT_S = 120
-_TOOL_KEYS = {"libreoffice", "powershell", "timeout_s"}
+_TOOL_KEYS = {"kami_ko", "libreoffice", "powershell", "timeout_s"}
 
 # Words may stick out of the page by the empty edge of their box.
 _PAGE_MARGIN_PT = 1.0
@@ -105,11 +107,11 @@ def run_export_check(folder: Path, *, final: bool, export_tools: Mapping[str, An
     Raises:
         FileNotFoundError: A file of the round, poppler or the fonts of kami-ko are missing.
         ValueError: A file of the round or export_tools is malformed.
+        kami_ko.KamiKoError: kami-ko does not run, so its fonts are unknown.
     """
     tools = _resolve_tools(export_tools)
     pdf_reader.require_poppler()
-    if not office_render.KAMI_FONTS.is_dir():
-        raise FileNotFoundError(f"The fonts of kami-ko are missing: {office_render.KAMI_FONTS}")
+    fonts = kami_ko.fonts_folder(export_tools)
     current = _read_round(folder)
     pictures = folder / "rfm/export_pages"
     if pictures.exists():
@@ -129,9 +131,9 @@ def run_export_check(folder: Path, *, final: bool, export_tools: Mapping[str, An
             continue
         _check_structure(office, path.name, current, findings)
         with tempfile.TemporaryDirectory(prefix="rfm-export-check-") as work:
-            renderer, rendering = _render(path, Path(work), tools, final, findings)
+            renderer, rendering = _render(path, Path(work), tools, fonts, final, findings)
             if rendering:
-                _check_rendering(office, path.name, rendering, current, findings)
+                _check_rendering(office, path.name, rendering, current, fonts, findings)
                 pictures.mkdir(exist_ok=True)
                 images += pdf_reader.write_images(rendering.pdf, pictures, kind)
     if final:
@@ -304,7 +306,7 @@ def _warn_renderer_missing(findings: _Findings) -> None:
 
 
 def _render(
-    path: Path, work: Path, tools: _Tools, final: bool, findings: _Findings
+    path: Path, work: Path, tools: _Tools, fonts: Path, final: bool, findings: _Findings
 ) -> tuple[str, _Rendering | None]:
     """Return the name of the program that rendered the file and what it drew."""
     renderer = "none"
@@ -322,7 +324,7 @@ def _render(
         if not tools.libreoffice:
             return renderer, None
         renderer = "libreoffice"
-        pdf = office_render.render_with_libreoffice(tools.libreoffice, path, work, tools.timeout_s)
+        pdf = office_render.render_with_libreoffice(tools.libreoffice, fonts, path, work, tools.timeout_s)
         return renderer, _Rendering(pdf, pdf_reader.read_pages(pdf))
     except office_render.RenderError as exc:
         findings.block("unreadable", str(exc))
@@ -330,7 +332,12 @@ def _render(
 
 
 def _check_rendering(
-    office: office_files.OfficeFile, name: str, rendering: _Rendering, current: _Round, findings: _Findings
+    office: office_files.OfficeFile,
+    name: str,
+    rendering: _Rendering,
+    current: _Round,
+    fonts: Path,
+    findings: _Findings,
 ) -> None:
     pages = rendering.pages
     limit = current.form.get("page_limit")
@@ -355,7 +362,8 @@ def _check_rendering(
     overlapping = [pair for page in pages for pair in _overlapping_words(page, known)]
     if overlapping:
         findings.block("overlap", f"{name} draws words on each other: {_examples(overlapping)}")
-    _check_fonts(office, name, drawn_words, pdf_reader.font_names(rendering.pdf), findings)
+    judge = _FontJudge(office.fonts_by_character, pdf_reader.font_names(rendering.pdf), fonts)
+    _check_fonts(office, name, drawn_words, judge, findings)
 
 
 def _undrawn_texts(office: office_files.OfficeFile, pages: Sequence[pdf_reader.Page]) -> list[str]:
@@ -473,11 +481,10 @@ def _check_fonts(
     office: office_files.OfficeFile,
     name: str,
     drawn_words: Iterable[tuple[str, list[str]]],
-    pdf_fonts: Sequence[str],
+    judge: _FontJudge,
     findings: _Findings,
 ) -> None:
     """Compare every visible Hangul letter, Latin letter and digit with the fonts the file asks for."""
-    judge = _FontJudge(office.fonts_by_character, pdf_fonts)
     math = _compact(office.math)
     hangul, latin = [], []
     for word, shapes in drawn_words:
@@ -488,7 +495,7 @@ def _check_fonts(
         # A formula has its own font, and its numbers also occur in the text.
         if word not in math and any(not judge.accepts(letter, shapes) for letter in _LATIN_RE.findall(word)):
             latin.append(word)
-    fonts = f"fonts in the rendering: {sorted(set(pdf_fonts))}"
+    fonts = f"fonts in the rendering: {judge.pdf_fonts}"
     if hangul:
         findings.block("font-substituted", f"{name} shows Hangul in another font: {_examples(hangul)}; {fonts}")
     if latin:
@@ -500,10 +507,11 @@ def _check_fonts(
 class _FontJudge:
     """Decides whether a letter was drawn with a font that the file asks for."""
 
-    def __init__(self, asked: Mapping[str, set[str]], pdf_fonts: Iterable[str]) -> None:
+    def __init__(self, asked: Mapping[str, set[str]], pdf_fonts: Iterable[str], fonts: Path) -> None:
         self._asked = asked
-        self._pdf_fonts = {_font_key(name) for name in pdf_fonts}
-        files = sorted(office_render.KAMI_FONTS.glob(f"{_FONT_FAMILY}-*.ttf"))
+        self.pdf_fonts = sorted(set(pdf_fonts))
+        self._pdf_keys = {_font_key(name) for name in self.pdf_fonts}
+        files = sorted(fonts.glob(f"{_FONT_FAMILY}-*.ttf"))
         self._faces = [glyph_outlines.TrueTypeFont(path) for path in files]
         self._drawn: dict[str, glyph_outlines.Outline] = {}
         self._matches: dict[tuple[str, str], bool] = {}
@@ -519,7 +527,7 @@ class _FontJudge:
             if key.startswith(_font_key(_FONT_FAMILY)):
                 if any(self._is_bundled(letter, shape) for shape in shapes):
                     return True
-            elif any(used.startswith(key) for used in self._pdf_fonts):
+            elif any(used.startswith(key) for used in self._pdf_keys):
                 return True
         return False
 
@@ -547,6 +555,9 @@ def _check_review(path: Path, page_count: int, findings: _Findings) -> None:
         return
     if not path.is_file():
         findings.block("review-missing", f"{path.name} does not exist; look at the {page_count} page pictures")
+        return
+    if path.stat().st_mtime_ns < max(report.stat().st_mtime_ns for report in path.parents[1].glob("report.*")):
+        findings.block("review-missing", f"{path.name} is older than the files of the round; look at the pages again")
         return
     entries = _read_object(path).get("pages")
     if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):

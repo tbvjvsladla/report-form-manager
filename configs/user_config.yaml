@@ -16,9 +16,11 @@ style_profile: bullet-concise
 #    <company_slug> (예: acme) | null (또는 none → 도메인 특화 레이어 OFF)
 active_culture: null
 
-# 4. 내보내기 검사(export-check)에 쓸 프로그램
-#    값이 없으면 PATH에서 soffice와 powershell.exe를 찾는다. 이 PC에 없는 것으로 보려면 none을 적는다.
+# 4. 렌더(build·finalize)와 내보내기 검사에 쓸 프로그램
+#    kami_ko는 값이 없으면 이 스킬 옆의 kami-ko, 그다음 PATH에서 찾는다.
+#    나머지는 값이 없으면 PATH에서 soffice와 powershell.exe를 찾는다. 이 PC에 없는 것으로 보려면 none을 적는다.
 # export_tools:
+#   kami_ko: /path/to/kami-ko
 #   libreoffice: /path/to/soffice
 #   powershell: none
 #   timeout_s: 120

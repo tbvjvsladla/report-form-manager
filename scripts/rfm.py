@@ -29,6 +29,13 @@ def _add_common_config_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--culture", default=None, help="Override active_culture (<slug>|none)")
 
 
+def _add_form_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--form", default=None, help="Form name from 'forms list' (default: report)")
+    parser.add_argument("--classification", choices=CLASSIFICATIONS, default=None, help="Default: internal")
+    parser.add_argument("--mark-confidential", action="store_true", help="Confidential footer on an external document")
+    parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="Document value of the form")
+
+
 def _cfg_kwargs(args: argparse.Namespace) -> dict:
     return {
         "rfm_root": _RFM_ROOT,
@@ -173,10 +180,10 @@ def cmd_lexicon_list(args: argparse.Namespace) -> int:
     return 0
 
 
-def _active_company_dir(args: argparse.Namespace) -> Path | None:
+def _active_company_dir(args: argparse.Namespace, *, auto_scaffold: bool = True) -> Path | None:
     """Return the company folder, or None when active_culture is off."""
     cfg = load_config(**_cfg_kwargs(args))
-    c_info = resolve_culture(cfg["active_culture"], _RFM_ROOT, auto_scaffold=True)
+    c_info = resolve_culture(cfg["active_culture"], _RFM_ROOT, auto_scaffold=auto_scaffold)
     if c_info.get("warning"):
         print(json.dumps({"warning": c_info["warning"]}, ensure_ascii=False), file=sys.stderr)
     return Path(c_info["dir"]) if c_info["dir"] else None
@@ -210,12 +217,17 @@ def _document_values(assignments: list[str]) -> dict[str, str]:
     return values
 
 
+def _refuse_form_options(args: argparse.Namespace) -> None:
+    """Refuse what only a company can give, when active_culture is off."""
+    if args.form or args.classification or args.mark_confidential or args.set:
+        raise ValueError("active_culture is OFF; a form or classification needs a company")
+
+
 def cmd_form_spec(args: argparse.Namespace) -> int:
     try:
         company_dir = Path(args.brand).resolve().parent if args.brand else _active_company_dir(args)
         if company_dir is None:
-            if args.form or args.classification or args.mark_confidential or args.set:
-                raise ValueError("active_culture is OFF; a form or classification needs a company")
+            _refuse_form_options(args)
             print(
                 json.dumps(
                     {"culture_mode": "off", "form_spec_applied": False, "active_culture": None},
@@ -270,11 +282,57 @@ def cmd_publish_check(args: argparse.Namespace) -> int:
 def cmd_export_check(args: argparse.Namespace) -> int:
     # Its file locks exist only on POSIX; the other commands must still run on Windows.
     import export_check
+    from kami_ko import KamiKoError
 
     try:
         cfg = load_config(rfm_root=_RFM_ROOT, user_config_path=Path(args.user_config) if args.user_config else None)
         result = export_check.run_export_check(Path(args.round), final=args.final, export_tools=cfg["export_tools"])
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, KamiKoError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result["ok"] else 2
+
+
+def cmd_build(args: argparse.Namespace) -> int:
+    # It needs export_check, which runs only on POSIX.
+    import document_rounds
+    from kami_ko import KamiKoError
+
+    try:
+        company_dir = _active_company_dir(args, auto_scaffold=False)
+        if company_dir is None:
+            _refuse_form_options(args)
+            choice = document_rounds.without_company()
+        else:
+            choice = document_rounds.choose_form(
+                company_dir,
+                args.form or "report",
+                classification=args.classification or "internal",
+                mark_confidential=args.mark_confidential,
+                values=_document_values(args.set),
+            )
+        sources = document_rounds.Sources(Path(args.manuscript), Path(args.original), Path(args.polish_report))
+        export_tools = load_config(**_cfg_kwargs(args))["export_tools"]
+        result = document_rounds.build_round(Path.cwd(), sources, choice, export_tools)
+    except (OSError, ValueError, KamiKoError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result["ok"] else 2
+
+
+def cmd_finalize(args: argparse.Namespace) -> int:
+    # It needs export_check, which runs only on POSIX.
+    import document_rounds
+    from kami_ko import KamiKoError
+
+    try:
+        export_tools = load_config(**_cfg_kwargs(args))["export_tools"]
+        result = document_rounds.finalize_round(
+            Path.cwd(), Path(args.round), args.subject, with_plain=args.with_plain, export_tools=export_tools
+        )
+    except (OSError, ValueError, KamiKoError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -347,13 +405,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_fs = sub.add_parser("form-spec", help="Validate brand profile Fail-Closed and emit kami-ko --form-spec JSON")
     p_fs.add_argument("--brand", default=None, help="brand_profile.json of a company folder outside culture/local")
-    p_fs.add_argument("--form", default=None, help="Form name from 'forms list' (default: report)")
-    p_fs.add_argument("--classification", choices=CLASSIFICATIONS, default=None, help="Default: internal")
-    p_fs.add_argument("--mark-confidential", action="store_true", help="Confidential footer on an external document")
-    p_fs.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="Document value of the form")
+    _add_form_args(p_fs)
     p_fs.add_argument("--output", default=None)
     _add_common_config_args(p_fs)
     p_fs.set_defaults(func=cmd_form_spec)
+
+    p_build = sub.add_parser("build", help="Render a new round in temp/rfm-work and check it as a draft")
+    p_build.add_argument("manuscript", help="Polished Markdown with facts.json beside it")
+    p_build.add_argument("--original", required=True, help="Markdown before polishing")
+    p_build.add_argument("--polish-report", required=True, help="Report of 'rfm.py polish'")
+    _add_form_args(p_build)
+    _add_common_config_args(p_build)
+    p_build.set_defaults(func=cmd_build)
+
+    p_fin = sub.add_parser("finalize", help="Check a round for delivery and copy it to a Generation_docs package")
+    p_fin.add_argument("round", help="Round folder that 'rfm.py build' printed")
+    p_fin.add_argument("--subject", required=True, help="Title in the name of the package")
+    p_fin.add_argument("--with-plain", action="store_true", help="Add rfm/plain/, the original rendered by kami-ko alone")
+    _add_common_config_args(p_fin)
+    p_fin.set_defaults(func=cmd_finalize)
 
     p_exp = sub.add_parser("export-check", help="Render and check the Office file of one round before delivery")
     p_exp.add_argument("round", help="Folder with report.html, report.pdf, the Office file, facts.json and rfm/form.json")

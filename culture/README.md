@@ -23,6 +23,7 @@ culture/local/<company_slug>/
 - `layer`에 간섭 계층(`L1`~`L4`)을 선언한다. `css` · `tables` · `cover_page` · `overrides.style.extra_css`는 L2부터, `writer` · `orientation`은 L3부터, `composer`는 L4에서 쓴다. 선언한 계층보다 넓은 필드가 있으면 거절한다.
 - `overrides`에는 `brand_profile.json`과 다른 값만 적는다. `logo_path`는 회사 폴더 기준이다.
 - `values`는 문서마다 받는 값이다. `target`이 있으면 form-spec의 그 자리에 들어간다.
+- `writer`와 `composer`는 `python3 <파일> CONTEXT.json <폴더>`로 불린다. 받는 값과 남길 파일은 `scripts/document_rounds.py` 첫머리에 있다. 맞지 않는 원고는 이유를 표준 오류에 적고 0이 아닌 종료 코드로 거절한다.
 - 표지가 없는 양식은 `cover_page: false`를 적는다. `kami-ko`는 첫 쪽 바닥글을 비우므로 이 값이 있어야 첫 쪽에도 분류 바닥글이 나온다.
 
 ### 문서분류 (`brand_profile.json`의 `classifications`)
@@ -47,4 +48,4 @@ culture/local/<company_slug>/
 ## 새 프로젝트 적용 절차
 1. `python3 -B scripts/rfm.py culture init <company_slug>`로 회사 폴더를 만든다.
 2. 회사 공식 사명·로고 경로·표지/머리말·문서분류 문구·도메인 용어 사전을 채운다.
-3. `python3 -B scripts/rfm.py form-spec --culture <company_slug> --form report --set subtitle=<부제> --output <form-spec.json>`으로 로고·스키마 유효성을 검증한 뒤 조판 도구(`kami-ko report ... --form-spec <form-spec.json>`)에 전달한다.
+3. `python3 -B scripts/rfm.py form-spec --culture <company_slug> --form report --set subtitle=<부제> --output <form-spec.json>`으로 로고·스키마 유효성을 검증한다. 문서는 `rfm.py build`로 만든다(`SKILL.md`의 「문서 만들기」).
