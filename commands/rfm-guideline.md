@@ -16,4 +16,5 @@ Full argument string: `$ARGUMENTS`
 - No arguments or `show` → read and summarize the active culture's `report_guidelines.md`, `brand_profile.json`, and `styles/`.
 - `add <guideline>` →
   1. Classify whether the rule belongs in deterministic overlay (`brand_profile.json` / `styles/cover.css`) or host-LLM authoring/polishing guidance (`report_guidelines.md`, automatically injected into `polish_brief.md` by `rfm.py prepare`).
-  2. Apply the update cleanly inside `culture/local/<active_culture>/` and verify with `rfm.py form-spec` or `rfm.py prepare`.
+  2. If the rule bans a kind of sentence, add it to `company_polish_rules.json` with `must_hit`/`must_pass` examples and run `python3 -B scripts/company_polish.py <file>`.
+  3. Apply the update cleanly inside `culture/local/<active_culture>/` and verify with `rfm.py form-spec` or `rfm.py prepare`.

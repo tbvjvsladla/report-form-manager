@@ -20,6 +20,7 @@
 1. **구조 보호·진단 (`rfm.py prepare`)**: YAML frontmatter, fenced code, `kami-visual`/`kami-landscape`, Markdown 표, LaTeX 수식, 인라인 코드, 링크를 `⟪RFM_MASK_NNNN⟫` 토큰으로 마스킹하고, `im-not-ai` 지표 진단과 활성 회사의 `report_guidelines.md`를 묶어 `polish_brief.md`를 생성합니다.
 2. **호스트 LLM 윤문**: 현재 세션의 호스트 에이전트(Claude Code · Codex · Antigravity `agy` · Hermes 등)가 `polish_brief.md`와 `masked_source.md`를 읽어 프리셋 강도와 문체 프로필에 맞춰 윤문합니다.
 3. **사후 검증·복원·언마스킹 (`rfm.py polish --candidate-md`)**:
+   - `company_polish_rules.json` 적용: 회사가 빼려는 문장(면책발언 등)의 삭제를 보존 게이트에서 허용하고, 남은 문장은 `unresolved_aborts`로 올려 발행을 막습니다.
    - `domain_lexicon.json` 적용: `confirmed` 항목은 자동 치환하고, 문맥 구분이 필요한 `uncertain` 항목은 원문을 유지한 채 검토 플래그(`terminology_review`)만 발행합니다.
    - `im-not-ai` 국소 복원 3종(삽입 쉼표 제거 · 양태 복원 · 어휘 복원)과 문단별 엄격 수치 보존·과변화 롤백 게이트, 5축 `verify_gates`를 실행합니다.
    - 마스킹한 구조 블록을 바이트 단위로 원복하고 Unified Diff와 JSON 리포트를 출력합니다.
@@ -69,7 +70,7 @@ python3 -B scripts/rfm.py config
 
 # 2. 신규 회사 Culture 작업공간 생성 (.gitignore 제외 영역) 및 로컬 활성화
 python3 -B scripts/rfm.py culture init acme
-# → culture/local/acme/{brand_profile.json,domain_lexicon.json,publish_policy.json,report_guidelines.md,assets/,styles/}
+# → culture/local/acme/{brand_profile.json,domain_lexicon.json,publish_policy.json,report_guidelines.md,company_polish_rules.json,assets/,styles/}
 # brand_profile.json·로고(assets/)를 채운 뒤, Git 제외 파일 configs/user_config.local.yaml에 active_culture: acme 기재
 # (또는 아래 각 명령에 --culture acme 플래그로 일회성 지정 가능)
 

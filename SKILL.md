@@ -3,7 +3,7 @@ name: report-form-manager
 description: "독립 보고서 양식·윤문 관리 스킬. 2계층 설정(user_config/backend_config)과 멀티 회사 Culture Layer(active_culture)를 지원하며, (1) im-not-ai 기반 호스트 LLM 윤문 오케스트레이션(prepare -> LLM -> polish)·국소 복원·5축/수치 보존 게이트, (2) 프로젝트별 도메인 기술용어 교정 학습·불확실 용어 검토 플래그, (3) 회사 양식 오버레이(--form-spec) 및 Fail-Closed 발행 게이트를 제공한다."
 license: MIT
 metadata:
-  version: "0.2.1"
+  version: "0.3.0"
   runtime: "Python 3.10+ stdlib only (zero external runtime dependencies)"
   lineage: "2-tier config + multi-culture skeleton + host LLM orchestration over MIT-licensed im-not-ai core"
 ---
@@ -38,6 +38,7 @@ metadata:
    ```bash
    python3 -B scripts/rfm.py polish --input source.md --candidate-md candidate.md --output polished.md --report polish_report.json --diff polish.diff
    ```
+   - 회사 윤문 규칙(`culture/local/<slug>/company_polish_rules.json`)에 걸린 문장은 삭제·수정을 허용하고, 남으면 `unresolved_aborts`로 올려 발행을 막는다(설명 `culture/README.md`).
    - 도메인 용어 사전(`confirmed` 자동 적용 / `uncertain` 원문 유지+플래그) → `im-not-ai` 국소 복원 3종 → 수치 보존·과변화(`max_change_rate_warn`/`abort`) 문단 롤백 → 5축 `verify_gates` 검증 → 구조 블록 바이트 복원.
 
 ## 추가 CLI 명령

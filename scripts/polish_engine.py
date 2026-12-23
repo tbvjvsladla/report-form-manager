@@ -7,9 +7,11 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from company_polish import brief_section, drop_hits, find_hits, load_rules
 from config_loader import load_config
 from culture_resolver import resolve_culture
 from domain_lexicon import apply_domain_lexicon, load_lexicon
@@ -50,6 +52,7 @@ _DETERMINISTIC_RULES: list[tuple[str, str, str, str]] = [
 
 _NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])[-+]?\d+(?:,\d{3})*(?:\.\d+)?")
 _HEADING_RE = re.compile(r"^[ \t]*#{1,6}[ \t]+")
+_HEADING_NUMBER_RE = re.compile(r"^([ \t]*#{1,6}[ \t]+)\d+(?:\.\d+)*\.?(?=\s)", re.M)
 _MASK_ONLY_RE = re.compile(r"^[ \t]*⟪RFM_MASK_\d{4}⟫[ \t]*$")
 _MASK_TOKEN_RE = re.compile(r"⟪RFM_MASK_\d{4}⟫")
 
@@ -60,6 +63,15 @@ def _extract_numbers(text: str) -> list[str]:
 
 def _strip_masks(text: str) -> str:
     return _MASK_TOKEN_RE.sub("", text).strip()
+
+
+def _numbers_preserved(before: str, floor: str, after: str) -> bool:
+    """Exact match, or (when company rules removed sentences) between the floor and the original."""
+    if before == floor:
+        return _extract_numbers(before) == _extract_numbers(after)
+    # Removing a section renumbers the headings after it, so heading numbers are not facts here
+    b, f, a = (_extract_numbers(_HEADING_NUMBER_RE.sub(r"\1", x)) for x in (before, floor, after))
+    return not (Counter(f) - Counter(a)) and not (Counter(a) - Counter(b))
 
 
 def _char_change_rate(before: str, after: str) -> float:
@@ -248,6 +260,10 @@ def prepare_polish_bundle(
     protect_blocks = list(raw_protect) if isinstance(raw_protect, list) else None
     masked_src, store = mask_markdown(source_md, protect_blocks=protect_blocks)
 
+    rules_path = culture_info.get("polish_rules_path")
+    company_rules = load_rules(Path(rules_path)) if rules_path else None
+    company_hits = find_hits(source_md, company_rules) if company_rules else []
+
     plain = _strip_masks(masked_src)
     metrics = _im_metrics.compute_all_v2(plain) if plain else {}
     lex_hits = _detect_im_not_ai_lexicon(masked_src, genre)
@@ -289,6 +305,7 @@ def prepare_polish_bundle(
         "masked_blocks_count": len(store.items),
         "masked_block_kinds": sorted(set(store.kinds.values())),
         "im_not_ai_lexicon_hits": lex_hits,
+        "company_polish_hits": company_hits,
         "metrics_before": {
             k: metrics.get(k)
             for k in ("char_count", "sentence_count", "comma_inclusion_rate", "hanja_nominalizer_density")
@@ -326,6 +343,8 @@ def prepare_polish_bundle(
     ]
     for exc in exceptions:
         md_lines.append(f"- {exc}")
+    if company_rules and company_rules["rules"]:
+        md_lines.extend(brief_section(company_rules, company_hits))
     if hint_block.strip():
         md_lines.extend(["", "## `im-not-ai` 어휘 힌트", hint_block.strip()])
     g_path = culture_info.get("guidelines_path")
@@ -378,6 +397,14 @@ def polish_markdown(
     protect_blocks = list(raw_protect) if isinstance(raw_protect, list) else None
     masked_before, store = mask_markdown(source_md, protect_blocks=protect_blocks)
 
+    # Company polishing: sentences matched by the active culture's rules may disappear, everything else is preserved
+    rules_path = culture_info.get("polish_rules_path")
+    company_rules = load_rules(Path(rules_path)) if rules_path else None
+    company_before = find_hits(source_md, company_rules) if company_rules else []
+    masked_ref = drop_hits(masked_before, company_rules) if company_before else masked_before
+    kept_tokens = _MASK_TOKEN_RE.findall(masked_ref)
+    droppable = set(store.items) - set(kept_tokens)
+
     rule_hits: list[dict[str, Any]] = []
     det_tiers = list(p_cfg.get("deterministic_tiers") or ["T1", "T2"])
     polish_headings = bool(p_cfg.get("polish_headings", False))
@@ -385,7 +412,7 @@ def polish_markdown(
     if candidate_md is not None:
         if store.items and _MASK_TOKEN_RE.search(candidate_md):
             found_tokens = _MASK_TOKEN_RE.findall(candidate_md)
-            if sorted(found_tokens) == sorted(store.items.keys()):
+            if len(found_tokens) == len(set(found_tokens)) and set(kept_tokens) <= set(found_tokens) <= set(store.items):
                 working = candidate_md
                 mask_mismatch = False
             else:
@@ -393,7 +420,11 @@ def polish_markdown(
                 mask_mismatch = True
         else:
             masked_cand, cand_store = mask_markdown(candidate_md, protect_blocks=protect_blocks)
-            if list(cand_store.kinds.values()) != list(store.kinds.values()):
+            if list(cand_store.items.values()) == [v for k, v in store.items.items() if k not in droppable] and droppable:
+                remap = dict(zip(cand_store.items, [k for k in store.items if k not in droppable]))
+                working = _MASK_TOKEN_RE.sub(lambda m: remap[m.group(0)], masked_cand)
+                mask_mismatch = False
+            elif list(cand_store.kinds.values()) != list(store.kinds.values()):
                 working = masked_before
                 mask_mismatch = True
             else:
@@ -413,10 +444,18 @@ def polish_markdown(
     domain_applied: list[dict[str, Any]] = []
     terminology_review: list[dict[str, Any]] = []
     num_baseline_masked = masked_before
+    num_floor_masked = masked_ref
     if effective_lexicon_path is not None:
         lexicon = load_lexicon(effective_lexicon_path)
         num_baseline_masked, _, _ = apply_domain_lexicon(
             masked_before,
+            lexicon,
+            apply_confirmed=bool(term_cfg.get("apply_confirmed", True)),
+            keep_uncertain_original=True,
+            emit_review_flags=False,
+        )
+        num_floor_masked, _, _ = apply_domain_lexicon(
+            masked_ref,
             lexicon,
             apply_confirmed=bool(term_cfg.get("apply_confirmed", True)),
             keep_uncertain_original=True,
@@ -432,15 +471,17 @@ def polish_markdown(
 
     # 3) Local deterministic restoration from im-not-ai (read from preservation section)
     if pres_cfg.get("strip_injected_commas", True):
-        working, _ = _im_commas.strip_injected(masked_before, working)
+        working, _ = _im_commas.strip_injected(masked_ref, working)
     if pres_cfg.get("restore_modality", True):
-        working, _, _ = _im_modality.restore(masked_before, working)
+        working, _, _ = _im_modality.restore(masked_ref, working)
     if pres_cfg.get("restore_lexicon", True):
-        working, _, _ = _im_lex.restore(masked_before, working)
+        working, _, _ = _im_lex.restore(masked_ref, working)
 
     # 4) Paragraph-level & document-level preservation gate
     before_parts = _split_paragraphs(masked_before)
     num_baseline_parts = _split_paragraphs(num_baseline_masked)
+    num_floor_parts = _split_paragraphs(num_floor_masked)
+    ref_parts = _split_paragraphs(masked_ref)
     after_parts = _split_paragraphs(working)
     rollbacks: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -455,18 +496,20 @@ def polish_markdown(
     abort_threshold = float(p_cfg.get("max_change_rate_abort", 0.50))
     doc_abort_threshold = float(p_cfg.get("doc_change_rate_abort", 0.50))
 
-    if len(before_parts) == len(after_parts):
+    if len(before_parts) == len(after_parts) == len(ref_parts):
         reconciled_parts: list[str] = []
-        for idx, (b_seg, nb_seg, a_seg) in enumerate(zip(before_parts, num_baseline_parts, after_parts)):
+        for idx, (b_seg, nb_seg, nf_seg, r_seg, a_seg) in enumerate(
+            zip(before_parts, num_baseline_parts, num_floor_parts, ref_parts, after_parts)
+        ):
             if idx % 2 == 1:
                 reconciled_parts.append(b_seg)
                 continue
             b_nums = _extract_numbers(nb_seg)
             a_nums = _extract_numbers(a_seg)
-            seg_rate = _char_change_rate(_strip_masks(b_seg), _strip_masks(a_seg))
+            seg_rate = min(_char_change_rate(_strip_masks(x), _strip_masks(a_seg)) for x in (b_seg, r_seg) if x == b_seg or x.strip() or not a_seg.strip())
             fail_reason: str | None = None
 
-            if strict_numbers and b_nums != a_nums:
+            if strict_numbers and not _numbers_preserved(nb_seg, nf_seg, a_seg):
                 fail_reason = f"numeric_mismatch: before={b_nums} after={a_nums}"
             elif seg_rate >= abort_threshold and len(_strip_masks(b_seg)) >= 20:
                 fail_reason = f"paragraph_change_rate_abort: {seg_rate:.2f} >= {abort_threshold:.2f}"
@@ -500,9 +543,9 @@ def polish_markdown(
     else:
         b_nums = _extract_numbers(num_baseline_masked)
         a_nums = _extract_numbers(working)
-        doc_rate = _char_change_rate(_strip_masks(masked_before), _strip_masks(working))
+        doc_rate = min(_char_change_rate(_strip_masks(x), _strip_masks(working)) for x in (masked_before, masked_ref))
         doc_fail_reason: str | None = None
-        if strict_numbers and b_nums != a_nums:
+        if strict_numbers and not _numbers_preserved(num_baseline_masked, num_floor_masked, working):
             doc_fail_reason = f"document_numeric_mismatch: before={b_nums} after={a_nums}"
         elif doc_rate >= doc_abort_threshold and len(_strip_masks(masked_before)) >= 20:
             doc_fail_reason = f"document_change_rate_abort: {doc_rate:.2f} >= {doc_abort_threshold:.2f}"
@@ -543,6 +586,7 @@ def polish_markdown(
 
     # 5) Unmask structural blocks byte-for-byte
     final_md, missing_masks = unmask_markdown(final_masked, store)
+    missing_masks = [t for t in missing_masks if t not in droppable]
     if missing_masks:
         if allow_rollback:
             final_md = source_md
@@ -564,7 +608,8 @@ def polish_markdown(
             )
 
     # 6) Compute im-not-ai metrics_v2, 197-entry lexicon diagnostics, and 5-axis verify_gates
-    before_plain = _strip_masks(masked_before)
+    company_remaining = find_hits(final_md, company_rules) if company_rules else []
+    before_plain = _strip_masks(masked_ref if len(company_remaining) < len(company_before) else masked_before)
     after_plain = _strip_masks(final_masked)
     lex_diagnostics = _detect_im_not_ai_lexicon(masked_before, genre)
     m_before = _im_metrics.compute_all_v2(before_plain) if before_plain else {}
@@ -585,6 +630,19 @@ def polish_markdown(
             rollbacks.append(gate_record)
         else:
             unresolved_aborts.append(gate_record)
+
+    # 7) Company polishing verdict: a matched sentence left in the final text blocks publication
+    company_remaining = find_hits(final_md, company_rules) if company_rules else []
+    for hit in company_remaining:
+        unresolved_aborts.append(
+            {
+                "paragraph_index": -1,
+                "reason": f"company_polish:{hit['id']} {hit['name']}",
+                "before_excerpt": hit["sentence"][:120],
+                "fix": hit["fix"],
+                "rolled_back": False,
+            }
+        )
 
     overall_change_rate = _char_change_rate(before_plain, after_plain)
     if overall_change_rate >= warn_threshold and len(before_plain) >= 20:
@@ -626,6 +684,11 @@ def polish_markdown(
             "im_not_ai_lexicon_diagnostics": lex_diagnostics,
             "domain_terminology_applied": domain_applied,
             "terminology_review": terminology_review,
+            "company_polish": {
+                "active": company_rules is not None,
+                "before": company_before,
+                "remaining": company_remaining,
+            },
             "rollbacks": rollbacks,
             "unresolved_aborts": unresolved_aborts,
             "im_not_ai_gates": gate_summary,
