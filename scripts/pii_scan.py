@@ -6,7 +6,9 @@ not read, so that nobody takes an unread file for a clean one.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import io
+import itertools
 import os
 import re
 import shutil
@@ -14,10 +16,11 @@ import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import pii_drawings
 import pii_policy
 import pii_text
 
@@ -34,8 +37,11 @@ _ABOUT_PARTS = ("[Content_Types].xml", "docProps/", "customXml/")
 _MASK = "***"
 
 _PICTURE = "a picture: text inside it cannot be read"
+_OUTLINE = "a picture of shapes without text: words that are drawn as shapes cannot be read"
 _NO_TEXT = "not a text in UTF-8"
-_NEVER_READ_IN_PDF = "comments, bookmarks and alternative texts of pictures"
+_NEVER_READ_IN_PDF = "comments, bookmarks, alternative texts of pictures, and words that are drawn as shapes"
+# kami-ko puts a drawing into a document as shapes or pixels, and keeps it beside them as it was.
+_SHAPES_SUFFIX = ".print.svg"
 
 
 def check(target: Path, policy: pii_policy.Policy, classification: str) -> dict[str, Any]:
@@ -57,6 +63,7 @@ def check(target: Path, policy: pii_policy.Policy, classification: str) -> dict[
     scan = _Scan(policy, classification)
     name = os.path.basename(os.path.abspath(target))
     if target.is_dir():
+        scan.drawings = _drawings(target)
         scan.search_plain(name, ".", "folder name")
         _check_folder(scan, target)
     else:
@@ -67,9 +74,22 @@ def check(target: Path, policy: pii_policy.Policy, classification: str) -> dict[
 
 
 def check_document(
-    files: Sequence[Path], title: str | None, policy: pii_policy.Policy, classification: str
+    files: Sequence[Path],
+    title: str | None,
+    policy: pii_policy.Policy,
+    classification: str,
+    *,
+    assets: Path | None = None,
 ) -> dict[str, Any]:
     """Checks the files of one document and, unless it is None, the title in the name of its folder.
+
+    Args:
+        files: The files of the document.
+        title: The title, or None.
+        policy: The matrix.
+        classification: A classification that is not internal.
+        assets: The folder where kami-ko keeps the drawings of the document. Their words are read there,
+            because the files show them as shapes or pixels.
 
     Returns:
         The same as `check`. The folder is named "." there.
@@ -77,8 +97,15 @@ def check_document(
     scan = _Scan(policy, classification)
     if title is not None:
         scan.search_plain(title, ".", "folder name")
+    if assets:
+        scan.drawings = _drawings(assets)
+        scan.has_all_drawings = True
     for path in files:
         _check_file(scan, path, path.name)
+        if path.suffix == ".pdf":
+            # A PDF does not tell which drawing it shows, but it shows all of them.
+            for drawing in dict.fromkeys(scan.drawings.values()):
+                _check_content(scan, drawing.data, ".svg", path.name, drawing.label(scan))
     return scan.report()
 
 
@@ -122,11 +149,30 @@ class Findings:
         ]
 
 
+@dataclasses.dataclass(frozen=True)
+class _Drawing:
+    """A drawing with its words, as it was before it became shapes or pixels."""
+
+    name: str
+    data: bytes
+
+    def label(self, scan: _Scan) -> str:
+        return f"picture from {scan.masked(self.name)}"
+
+
 class _Scan:
-    """What a check has found, and what it could not read."""
+    """What a check has found, and what it could not read.
+
+    Attributes:
+        inspected: The number of files that were read.
+        drawings: Drawings by the hash of a file that shows them as shapes or pixels.
+        has_all_drawings: Whether every drawing of the document is there.
+    """
 
     def __init__(self, policy: pii_policy.Policy, classification: str) -> None:
         self.inspected = 0
+        self.drawings: Mapping[str, _Drawing] = {}
+        self.has_all_drawings = False
         self._policy = policy
         self._classification = classification
         self._findings = Findings()
@@ -154,7 +200,7 @@ class _Scan:
 
     def miss(self, file: str, where: str, reason: str) -> None:
         """Records something that could not be read; `where` is empty for a whole file."""
-        is_picture_file = reason == _PICTURE and not where
+        is_picture_file = reason in (_PICTURE, _OUTLINE) and not where
         group = str(PurePosixPath(file).parent) if is_picture_file else f"file {file}"
         entry = self._missed.setdefault((group, reason), {"file": file, "where": where, "reason": reason, "count": 0})
         entry["count"] += 1
@@ -192,7 +238,8 @@ class _Scan:
 def _check_folder(scan: _Scan, folder: Path) -> None:
     def shown(path: str) -> str:
         parts = Path(path).relative_to(folder).parts
-        return "/".join(map(scan.masked, parts)) or "."
+        # A value can be one of the names, or run over two of them.
+        return scan.masked("/".join(map(scan.masked, parts))) or "."
 
     def miss_folder(error: OSError) -> None:
         scan.miss(shown(error.filename), "", f"the folder cannot be opened ({error.strerror})")
@@ -208,6 +255,24 @@ def _check_folder(scan: _Scan, folder: Path) -> None:
             path = os.path.join(parent, name)
             scan.search_plain(name, shown(path), "file name")
             _check_file(scan, Path(path), shown(path))
+
+
+def _drawings(folder: Path) -> dict[str, _Drawing]:
+    """Finds the drawings below a folder that kami-ko also wrote as shapes and pixels."""
+    found: dict[str, _Drawing] = {}
+    for shapes in sorted(folder.rglob(f"*{_SHAPES_SUFFIX}")):
+        source = shapes.with_name(shapes.name.removesuffix(_SHAPES_SUFFIX) + ".svg")
+        try:
+            drawing = _Drawing(f"{folder.name}/{source.relative_to(folder).as_posix()}", source.read_bytes())
+            for copy in (shapes, source.with_suffix(".png")):
+                found[_hash(copy.read_bytes())] = drawing
+        except OSError:
+            continue  # What has no source is listed as not inspected where it is met.
+    return found
+
+
+def _hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def _check_file(scan: _Scan, path: Path, file: str) -> None:
@@ -235,6 +300,10 @@ def _check_content(scan: _Scan, data: bytes, suffix: str, file: str, where: str)
     """Checks a file, or a file inside another one, and returns whether it was read."""
     if suffix in _FONTS or data.startswith(_FONT_STARTS):
         return False
+    drawing = scan.drawings.get(_hash(data))
+    if drawing:
+        data, suffix = drawing.data, ".svg"
+        where = f"{where}, {drawing.label(scan)}".removeprefix(", ")
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -248,15 +317,23 @@ def _check_content(scan: _Scan, data: bytes, suffix: str, file: str, where: str)
 
     reading, embedded = pii_text.split_embedded(text)
     is_markup = suffix in _MARKUP or _MARKUP_START.match(text)
-    scan.search((pii_text.markup_readings if is_markup else pii_text.text_readings)(reading), file, named)
+    pictures = pii_drawings.drawings(reading, text) if is_markup else []
+    readings = (pii_text.markup_readings if is_markup else pii_text.text_readings)(reading)
+    scan.search(itertools.chain(readings, *(picture.joined for picture in pictures)), file, named)
+    for picture in pictures:
+        if picture.is_outline:
+            scan.miss(file, where if suffix == ".svg" else named(picture.start), _OUTLINE)
     for inner in embedded:
-        inner_where = f"{named(inner.start)}, embedded {inner.media_type}"
+        inner_where = f"{named(inner.start)}, embedded {scan.masked(inner.media_type)}"
         if inner.data is None:
             scan.miss(file, inner_where, "the embedded file is damaged")
         elif "font" not in inner.media_type:
-            kind = ".png" if inner.media_type.startswith("image/") and "svg" not in inner.media_type else ""
+            kind = ""
+            if inner.media_type.startswith("image/"):
+                kind = ".svg" if "svg" in inner.media_type else ".png"
             _check_content(scan, inner.data, kind, file, inner_where)
-    return True
+    # The title of a picture of shapes says nothing about its words.
+    return suffix != ".svg" or not any(picture.is_outline for picture in pictures)
 
 
 # --- DOCX and PPTX -------------------------------------------------------------------------------
@@ -353,7 +430,10 @@ def _check_pdf(scan: _Scan, path: Path, file: str) -> bool:
     if not text.strip():
         scan.miss(file, "", "the pages hold no text that can be read, as in a scan")
         return False
-    scan.miss(file, _NEVER_READ_IN_PDF, "never read, and whether the file has any is not known")
+    where = _NEVER_READ_IN_PDF
+    if scan.has_all_drawings:
+        where += " in pictures other than the drawings in assets/"
+    scan.miss(file, where, "never read, and whether the file has any is not known")
     return True
 
 

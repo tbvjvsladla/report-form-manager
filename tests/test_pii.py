@@ -121,6 +121,31 @@ class PiiTest(unittest.TestCase):
         self.assertEqual([item["id"] for item in report["warnings"]], ["partner"])
         self.assertEqual([(entry["file"], entry["count"]) for entry in report["not_inspected"]], [("0.png", 3)])
 
+    def test_the_words_of_a_drawing_are_read_from_its_source(self) -> None:
+        shapes = "<svg><path d='M 1 1 C 2 2 3 3 4 4'/></svg>"
+        page = self.folder / "report.html"
+        page.write_text(f'<img src="data:image/svg+xml,{shapes}">'.replace("'", "%27"), encoding="utf-8")
+        report = pii_scan.check_document([page], None, self.policy, "external")
+        self.assertEqual([entry["file"] for entry in report["not_inspected"]], ["report.html"])
+
+        assets = self.folder / "assets"
+        assets.mkdir()
+        (assets / "visual-001.print.svg").write_text(shapes, encoding="utf-8")
+        drawing = '<svg><text x="9" y="20">샘플</text><text x="9" y="40">상사</text><text x="300" y="40">새벽상점</text></svg>'
+        (assets / "visual-001.svg").write_text(drawing, encoding="utf-8")
+        report = pii_scan.check_document([page], None, self.policy, "external", assets=assets)
+        self.assertEqual(report["not_inspected"], [])
+        self.assertEqual([item["id"] for item in report["not_replaced"]], ["customer"])
+        self.assertEqual([item["id"] for item in report["warnings"]], ["partner"])
+        self.assertIn("assets/visual-001.svg", report["warnings"][0]["locations"][0]["where"])
+
+    def test_spaces_and_lines_are_read_alike_in_the_matrix_and_in_a_text(self) -> None:
+        code = {"pattern": r"^SEC-\d{4}$", "must_hit": ["SEC-1234"], "must_pass": ["SEC"]}
+        policy = self.load(entry("name", "[고객사]", values=["Sample\u00a0 Trading"]), entry("code", "[번호]", **code))
+        replacer = pii_replace.Replacer(policy, "external", "no-kami-ko", self.found)
+        text = "고객은 Sample\\ Trading이다.\n\n- SEC-1234\n"
+        self.assertEqual(replacer.markdown(text, "a.md"), "고객은 &#91;고객사&#93;이다.\n\n- &#91;번호&#93;\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,7 +28,7 @@
           "name": {"type": "string", "minLength": 1},
           "values": {
             "type": "array",
-            "description": "Exact phrases, case-sensitive. Never a password or token: use format secret.",
+            "description": "Exact phrases, case-sensitive. Each gap counts as one space. Never a password or token: use format secret.",
             "minItems": 1,
             "items": {"type": "string", "minLength": 1}
           },
@@ -39,7 +39,7 @@
               "email", "kr_phone", "kr_rrn", "credit_card", "local_path", "secret", "url", "ip", "mac_address"
             ]
           },
-          "pattern": {"type": "string", "description": "Python regular expression.", "minLength": 1},
+          "pattern": {"type": "string", "description": "Python regular expression. ^ and $ are the ends of a line.", "minLength": 1},
           "must_hit": {
             "type": "array",
             "description": "Texts in which the pattern must find something.",

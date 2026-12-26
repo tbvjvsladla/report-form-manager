@@ -44,6 +44,8 @@ class Replacer:
 
     Attributes:
         found: What was replaced, without the stand-ins.
+        changed: The ids of all items that were replaced, also where that is not recorded. A replacer that
+            another one returns adds to the same.
     """
 
     def __init__(
@@ -65,16 +67,14 @@ class Replacer:
             stand_ins: Write a stand-in for each replacement, for a form program.
         """
         self.found = found
+        self.changed: dict[str, None] = {}  # A dict keeps the order.
         self._policy = policy
         self._classification = classification
         self._program = program
         blocked = [item for item in policy.items if pii_policy.action(item, classification) == "block"]
         self._blocked = {item.id for item in blocked}
         stand_in_items = [
-            # The search sees every space as a plain one.
-            pii_policy.phrase_item(
-                f"stand-in:{item.id}", _stand_in(item.replacement).replace("\u00a0", " "), item.replacement
-            )
+            pii_policy.phrase_item(f"stand-in:{item.id}", _stand_in(item.replacement), item.replacement)
             for item in blocked
             if _stand_in(item.replacement) != item.replacement
         ]
@@ -86,14 +86,16 @@ class Replacer:
 
     def text(self, text: str, file: str | None = None, where: str = "") -> str:
         """Returns a text without markup. Without `file` the replacements are not recorded."""
-        return self._replaced_plain(text, str, file, lambda _: where)
+        return self._replaced_plain(text, str, file, lambda _: self.masked(where))
 
     def file_name(self, text: str, file: str, where: str) -> str:
         """Returns a name for a file or folder; a replacement loses the characters that no name can hold."""
-        return self._replaced_plain(text, lambda new: _NOT_IN_FILE_NAMES.sub("", new), file, lambda _: where)
+        return self._replaced_plain(
+            text, lambda new: _NOT_IN_FILE_NAMES.sub("", new), file, lambda _: self.masked(where)
+        )
 
     def css(self, text: str, file: str | None, where: str) -> str:
-        return self._replaced_plain(text, _css_string, file, lambda _: where)
+        return self._replaced_plain(text, _css_string, file, lambda _: self.masked(where))
 
     def data(self, value: Any, file: str | None, keep: Sequence[str] = (), where: str = "") -> Any:
         """Returns JSON data with its texts replaced.
@@ -105,13 +107,13 @@ class Replacer:
             where: Name of the value, to which the names of its fields are added.
         """
         if isinstance(value, str):
-            replace = self.css if where.endswith("extra_css") else self.text
+            replace = self.css if where.endswith(self.masked("extra_css")) else self.text
             return replace(value, file, where or "text")
         if isinstance(value, list):
             return [self.data(item, file, keep, where) for item in value]
         if isinstance(value, dict):
             return {
-                key: item if key in keep else self.data(item, file, keep, f"{where}.{key}".lstrip("."))
+                key: item if key in keep else self.data(item, file, keep, self._field(where, key))
                 for key, item in value.items()
             }
         return value
@@ -312,20 +314,23 @@ class Replacer:
             return {
                 key: item
                 if key in ("table", "visual") or (key in ("tables", "visuals") and isinstance(item, list))
-                else self._facts(item, file, drawings, f"{where}.{key}".lstrip("."))
+                else self._facts(item, file, drawings, self._field(where, key))
                 for key, item in value.items()
             }
         return value
 
     def with_stand_ins(self) -> Replacer:
         """Returns a replacer that writes stand-ins for a form program and records in the same place."""
-        return Replacer(self._policy, self._classification, self._program, self.found, stand_ins=True)
+        return self._derived(self.found, stand_ins=True)
 
     def unrecorded(self) -> Replacer:
         """Returns a replacer that does the same and records nothing."""
-        return Replacer(
-            self._policy, self._classification, self._program, pii_scan.Findings(), stand_ins=self._writes_stand_ins
-        )
+        return self._derived(pii_scan.Findings(), stand_ins=self._writes_stand_ins)
+
+    def _derived(self, found: pii_scan.Findings, *, stand_ins: bool) -> Replacer:
+        replacer = Replacer(self._policy, self._classification, self._program, found, stand_ins=stand_ins)
+        replacer.changed = self.changed
+        return replacer
 
     def replaces_in(self, text: str) -> bool:
         """Returns whether a text without markup holds something to replace."""
@@ -333,6 +338,10 @@ class Replacer:
 
     def masked(self, name: str) -> str:
         return pii_scan.masked(name, self._policy, self._classification)
+
+    def _field(self, where: str, key: str) -> str:
+        """Returns the name of a field in data. A pattern may fit only the key alone."""
+        return f"{where}.{self.masked(key)}".lstrip(".")
 
     # --- Places -----------------------------------------------------------------------------------
 
@@ -353,7 +362,10 @@ class Replacer:
         return _stand_in(place.item.replacement) if self._writes_stand_ins else place.item.replacement
 
     def _record(self, place: pii_text.Place, file: str | None, where: Callable[[int], str]) -> None:
-        if file is not None and place.item.id in self._blocked:
+        if place.item.id not in self._blocked:
+            return
+        self.changed[place.item.id] = None
+        if file is not None:
             self.found.add(place.item, file, where(place.start))
 
     def _with_pairs(

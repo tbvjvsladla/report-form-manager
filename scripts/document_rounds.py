@@ -20,6 +20,8 @@
 
     PROJECT/Generation_docs/kami-ko_<time>_<title>/    a copy of the last round
 
+A finished file shows a drawing as shapes or pixels, so its words are checked in assets/<name>.svg.
+
 Only the files in `distributable` of the PII report may leave the company. The others hold the original wording.
 
 pii_report.json, which `build` and `finalize` also return as `pii`, holds {classification, policy, replaced,
@@ -170,9 +172,9 @@ def build_round(
     try:
         _render(program, folder, sources, choice, replacer)
     except (ValueError, kami_ko.KamiKoError) as exc:
-        items = ", ".join(finding["id"] for _, finding in found.listed())
-        if not items:
+        if not replacer or not replacer.changed:
             raise
+        items = ", ".join(replacer.changed)
         reason = pii_replace.readable(str(exc))
         raise ValueError(f"{reason}\nBefore rendering, phrases of these PII items were replaced: {items}") from exc
 
@@ -254,7 +256,8 @@ def _pii_report(
     names = [f"report.{output}" for output in form["outputs"]]
     found: dict[str, Any] = {"not_replaced": [], "warnings": [], "not_inspected": []}
     if policy:
-        found = pii_scan.check_document([folder / name for name in names], title, policy, classification)
+        files = [folder / name for name in names]
+        found = pii_scan.check_document(files, title, policy, classification, assets=folder / "assets")
     return {
         "classification": classification,
         "policy": {"path": str(matrix.resolve()), "exists": matrix.exists()} if policy else None,

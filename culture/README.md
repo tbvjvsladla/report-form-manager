@@ -51,6 +51,8 @@ culture/local/<company_slug>/
 무엇이 비공개이고 공개등급마다 어떻게 다루는지를 항목별로 적는다. 형식은 `schema/pii_policy.schema.json`에, 가짜 값으로 쓴 예시는 `templates/pii_policy.example.json`에 있다. 실제 값은 `culture/local/`에만 둔다.
 
 - 항목은 `values`(정확한 구문, 대소문자 구분), `format`(내장 형식), `pattern`(정규식) 중 하나로 찾는다. `pattern`에는 `must_hit`·`must_pass` 예문이 있어야 한다.
+- `values`와 `allow`의 구문은 문서와 같은 방법으로 읽는다. 이어진 공백과 특수 공백은 한 칸으로 보고, 앞뒤 공백과 보이지 않는 글자는 뺀다. 그러면 비는 구문은 거절한다.
+- `pattern`의 `^`와 `$`는 한 줄의 처음과 끝이다. 제목·목록의 기호, 표의 칸 경계, 줄 앞뒤의 공백은 줄에 넣지 않는다.
 - `matrix`의 `confidential`과 `external`에 `allow`(허용) · `warn`(경고) · `block`(차단)을 적는다. 적지 않은 칸은 경고다. 내부용은 언제나 허용이므로 적지 않는다.
 - 차단한 구문은 `build`와 `finalize`가 사본에서 `replacement`로 바꾼다. 적지 않으면 `[비공개]`다. 대체 표현 자체가 차단되는 항목은 거절한다.
 - 내장 형식 `email` · `kr_phone` · `kr_rrn` · `credit_card` · `local_path` · `secret`은 등록하지 않아도 경고한다. `url` · `ip` · `mac_address`는 등록했을 때만 찾는다.
@@ -69,7 +71,7 @@ python3 -B scripts/rfm.py pii check <파일 또는 폴더> --classification exte
 
 같은 이름으로 다시 `add`하면 준 값만 바뀐다. `--value`를 주면 구문 목록 전체를 바꾼다.
 
-`pii check`는 파일을 바꾸지 않고 검사만 한다. 걸린 값은 가리고 위치만 보인다. 그림 속 글자처럼 읽지 못한 것은 `not_inspected`에 나온다. 파일과 이유마다 한 줄이고, `count`가 자리 수, `where`가 첫 자리다. 한 폴더의 그림 파일은 한 줄로 묶는다. PDF의 메모·책갈피·그림 대체 텍스트는 읽지 못하므로 PDF마다 한 줄이 늘 있다.
+`pii check`는 파일을 바꾸지 않고 검사만 한다. 걸린 값은 가리고 위치만 보인다. 화소로 된 그림이나 글자를 도형으로 그린 그림처럼 읽지 못한 것은 `not_inspected`에 나온다. 폴더를 검사할 때 `X.print.svg` 옆에 원본 `X.svg`가 있으면 원본의 글자를 읽는다. 파일과 이유마다 한 줄이고, `count`가 자리 수, `where`가 첫 자리다. 한 폴더의 그림 파일은 한 줄로 묶는다. PDF의 메모·책갈피·그림 대체 텍스트와 도형으로 그린 글자는 읽지 못하므로 PDF마다 한 줄이 늘 있다.
 
 회사 로고 파일과 `extra_css_path` 파일의 글자는 바꾸지 않는다. 거기에 차단 구문이 있으면 `not_replaced`에 나온다.
 

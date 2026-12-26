@@ -70,7 +70,8 @@ class Reading:
 
     def source_span(self, start: int, end: int) -> tuple[int, int]:
         """Returns the part of the source that text[start:end] comes from."""
-        return self.starts[start], self.ends[end - 1]
+        # The words of a drawing can follow each other in another order than in its source.
+        return min(self.starts[start:end]), max(self.ends[start:end])
 
 
 @dataclasses.dataclass(frozen=True)
@@ -173,17 +174,14 @@ def _percent_edits(text: str) -> Iterator[_Edit]:
 
 
 def _normalized(reading: Reading) -> Reading:
-    """Drops invisible characters, makes one character of each gap and composes letters (NFC).
-
-    A gap becomes a line break when it holds one, a space when it is one space, and else a tab.
-    """
-    invisible = "".join(char for char in set(reading.text) if unicodedata.category(char) == "Cf")
+    """Does what pii_policy.as_read does, and keeps the places."""
+    invisible = "".join(char for char in set(reading.text) if pii_policy.is_invisible(char))
     if invisible:
         reading = reading.edited(
             (*match.span(), "") for match in re.finditer(f"[{re.escape(invisible)}]+", reading.text)
         )
     reading = reading.edited(
-        (*match.span(), _gap(match.group())) for match in re.finditer(r"\s{2,}|[^\S \n]", reading.text)
+        (*match.span(), pii_policy.one_gap(match.group())) for match in pii_policy.GAPS.finditer(reading.text)
     )
     if unicodedata.is_normalized("NFC", reading.text):
         return reading
@@ -191,12 +189,6 @@ def _normalized(reading: Reading) -> Reading:
     letters = re.compile(f"[^{re.escape(marks)}][{re.escape(marks)}]*" if marks else ".", re.DOTALL)
     composed = ((match, unicodedata.normalize("NFC", match.group())) for match in letters.finditer(reading.text))
     return reading.edited((*match.span(), new) for match, new in composed if new != match.group())
-
-
-def _gap(spaces: str) -> str:
-    if spaces.splitlines() != [spaces]:
-        return "\n"
-    return " " if len(spaces) == 1 and unicodedata.category(spaces) == "Zs" else "\t"
 
 
 # --- Reading Markdown, data and code -------------------------------------------------------------
@@ -210,7 +202,17 @@ _LINK = re.compile(
     r"(!?\[)(?:[^\[\]\ufffc]|\[[^\[\]\ufffc]*\])*"
     r"(\](?:\((?:[^()\ufffc]|\([^()\ufffc]*\))*\)|\[[^\[\]\ufffc]*\]|\{[^{}\ufffc]*\}))"
 )
-_EMPHASIS = re.compile(r"\\([!-/:-@\[-`{-~])|\*+|_+|~+|\ufffc")
+# Pandoc also reads "\ " as a space and a backslash at the end of a line as a line break.
+_EMPHASIS = re.compile(r"\\([!-/:-@\[-`{-~ \n])|\*+|_+|~+|\ufffc")
+
+# The signs at the start and end of a line that are no part of it, and the borders of table cells.
+_LINE_MARKS = re.compile(
+    r"(?:^|(?<=\ufffc))[ \t]*(?:(?:[-*+:]|\d{1,9}[.)]|#{1,6}|\[\^[^\]\s]+\]:)[ \t]+|>[ \t]*)+"
+    r"|[ \t]+#+[ \t]*(?=\n|\ufffc|\Z)|\|",
+    re.MULTILINE,
+)
+_FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n.*?\n(?:---|\.\.\.)(?=\s|\ufffc|\Z)", re.DOTALL)
+_FRONT_MATTER_MARKS = re.compile(r"""^[ \t-]*(?:[\w.-]+:[ \t]+)?["']?|["']?[ \t]*$""", re.MULTILINE)
 
 
 def text_readings(text: Reading) -> Iterator[Reading]:
@@ -257,6 +259,15 @@ def _without_markdown(text: Reading) -> tuple[Reading, list[Pair]]:
     return text.edited(edits), pairs
 
 
+def _with_bare_lines(text: Reading) -> Reading:
+    """Sets the signs of headings, lists, tables and front matter apart, so that a pattern finds a whole line."""
+    front = _FRONT_MATTER.match(text.text)
+    end = front.end() if front else 0
+    edits = [match.span() for match in _FRONT_MATTER_MARKS.finditer(text.text, 0, end) if match.group()]
+    edits += [match.span() for match in _LINE_MARKS.finditer(text.text, end)]
+    return text.edited((*span, BREAK) for span in edits)
+
+
 def _pair(text: Reading, kind: str, opener: tuple[int, int], closer: tuple[int, int]) -> Pair:
     return Pair(kind, text.source_span(*opener), text.source_span(*closer))
 
@@ -294,7 +305,7 @@ def _emphasis_edits(text: str) -> tuple[list[_Edit], list[tuple[tuple[int, int],
 # The limits keep the search fast in code, where "a<b" starts no tag. A longer tag is read as shown text.
 _ATTRIBUTES = r"""(?:[^<>"']|"[^"]{0,20000}"|'[^']{0,20000}'){0,2000}"""
 # A comment or script without an end is read as shown text, so that hidden parts never nest deeper than twice.
-_MARKUP = re.compile(
+MARKUP = re.compile(
     rf"""<!--(?P<comment>.*?)-->
     |<!\[CDATA\[(?P<cdata>.*?)(?:\]\]>|\Z)
     |<(?P<holder>script|style)\b{_ATTRIBUTES}(?<!/)>(?P<code>.*?)(?=</(?P=holder))
@@ -318,8 +329,11 @@ _NEW_LINE = re.compile(r"\s(?:x|y|dy)\s*=")  # A <tspan> with a position of its 
 def markup_readings(text: Reading, *, markdown: bool = False) -> Iterator[Reading]:
     """Yields the readings of HTML or SVG: what it shows, its tags, its comments and its scripts."""
     visible, tags, hidden, _ = _markup_parts(text)
-    yield _without_entities(_without_markdown(visible)[0] if markdown else visible)
-    yield _without_entities(tags)
+    if markdown:
+        visible = _without_markdown(visible)[0]
+        yield without_entities(_with_bare_lines(visible))
+    yield without_entities(visible)
+    yield without_entities(tags)
     for part in hidden:
         yield from text_readings(part)
 
@@ -332,7 +346,7 @@ def paired_signs(text: Reading, *, markdown: bool) -> list[Pair]:
 
 def markup_spans(text: str) -> Iterator[tuple[str, int, int]]:
     """Yields what is no shown text in HTML or SVG: "tag", "comment", "cdata", "script" or "style", start and end."""
-    for match in _MARKUP.finditer(text):
+    for match in MARKUP.finditer(text):
         for kind in ("comment", "cdata"):
             if match[kind] is not None:
                 yield kind, *match.span(kind)
@@ -353,7 +367,7 @@ def _markup_parts(text: Reading) -> tuple[Reading, Reading, list[Reading], list[
     pairs: list[Pair] = []
     openers: dict[str, list[tuple[int, int]]] = {}
     position = 0
-    for match in _MARKUP.finditer(text.text):
+    for match in MARKUP.finditer(text.text):
         start, end = match.span()
         tag_end = end
         if match["comment"] is not None:
@@ -395,7 +409,8 @@ def _shown_for_tag(match: re.Match[str]) -> str:
     return ""
 
 
-def _without_entities(text: Reading) -> Reading:
+def without_entities(text: Reading) -> Reading:
+    """Reads "&amp;" and the like as the characters that they stand for."""
     return text.edited((*match.span(), html.unescape(match.group())) for match in _ENTITY.finditer(text.text))
 
 

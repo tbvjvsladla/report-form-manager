@@ -32,6 +32,9 @@ _ID = re.compile(r"\w[\w.-]*")
 _ACTION_LABELS = {"allow": "허용", "warn": "경고", "block": "차단"}
 _TABLE_HEAD = ("항목", "id", "찾는 방법", "내부용", "대외비", "외부 배포용", "대체 표현")
 
+# What a search reads as one gap between words.
+GAPS = re.compile(r"\s{2,}|[^\S \n]")
+
 _Span = tuple[int, int]
 _Finder = Callable[[str], Iterable[_Span]]
 
@@ -133,6 +136,23 @@ _SECRETS = (
 )
 
 
+def _line_finder(pattern: str) -> _Finder:
+    """Finds a pattern in a text and in each of its lines alone, so that "^", "$", "\\A" and "\\Z" fit a line.
+
+    The space around a line is no part of it.
+    """
+    in_text = _regex_finder(re.compile(pattern, re.MULTILINE))
+    in_line = _regex_finder(re.compile(pattern))
+
+    def find_spans(text: str) -> Iterator[_Span]:
+        yield from in_text(text)
+        for line in re.finditer(r"\S(?:[^\n]*\S)?", text):
+            for start, end in in_line(line.group()):
+                yield line.start() + start, line.start() + end
+
+    return find_spans
+
+
 def _regex_finder(*patterns: re.Pattern[str]) -> _Finder:
     def find_spans(text: str) -> Iterator[_Span]:
         for pattern in patterns:
@@ -182,6 +202,32 @@ FORMATS: Mapping[str, _Format] = {
 }
 
 
+# --- Texts as a search reads them ----------------------------------------------------------------
+
+
+def is_invisible(char: str) -> bool:
+    """Returns whether a character shows nothing and takes no space, such as a zero-width space or a BOM."""
+    return unicodedata.category(char) == "Cf"
+
+
+def one_gap(spaces: str) -> str:
+    """Returns a line break for a gap that holds one, a space for one space of any kind, and else a tab."""
+    if spaces.splitlines() != [spaces]:
+        return "\n"
+    return " " if len(spaces) == 1 and unicodedata.category(spaces) == "Zs" else "\t"
+
+
+def as_read(text: str) -> str:
+    """Drops invisible characters, makes one character of each gap and composes letters (NFC)."""
+    visible = "".join(char for char in text if not is_invisible(char))
+    return unicodedata.normalize("NFC", GAPS.sub(lambda match: one_gap(match.group()), visible))
+
+
+def as_phrase(text: str) -> str:
+    """Returns a registered phrase as a document is read: with one plain space for each gap and none around it."""
+    return " ".join(as_read(text).split())
+
+
 # --- Using a matrix ------------------------------------------------------------------------------
 
 
@@ -195,7 +241,7 @@ def action(item: Item, classification: str) -> str:
 
 
 def find(policy: Policy, text: str) -> list[Hit]:
-    """Finds every item in plain text that is in Unicode NFC.
+    """Finds every item in plain text that is as `as_read` gives it.
 
     Hits of one item never overlap each other, but hits of two items may.
 
@@ -215,12 +261,12 @@ def find(policy: Policy, text: str) -> list[Hit]:
 
 
 def allowed_spans(policy: Policy, text: str) -> list[_Span]:
-    """Returns where the `allow` phrases stand in plain text that is in Unicode NFC."""
+    """Returns where the `allow` phrases stand in plain text that is as `as_read` gives it."""
     return list(_phrase_finder([entry["value"] for entry in policy.allow])(text))
 
 
 def _phrase_finder(phrases: Sequence[str]) -> _Finder:
-    return _regex_finder(*(re.compile(re.escape(unicodedata.normalize("NFC", phrase))) for phrase in phrases))
+    return _regex_finder(*(re.compile(re.escape(as_phrase(phrase))) for phrase in phrases))
 
 
 def phrase_item(item_id: str, phrase: str, replacement: str) -> Item:
@@ -324,6 +370,7 @@ def _parse_allow(allow: Any) -> tuple[Mapping[str, str], ...]:
         where = f"allow[{index}]"
         if not isinstance(entry, dict) or not (_is_text(entry.get("value")) and _is_text(entry.get("reason"))):
             raise ValueError(f"{where} must be an object with the texts 'value' and 'reason'")
+        _refuse_invisible([entry["value"]], f"{where}: 'value'")
         _refuse_unknown_keys(entry, ("value", "reason"), where)
     return tuple(allow)
 
@@ -384,7 +431,8 @@ def _item_finder(entry: Mapping[str, Any], where: str) -> _Finder:
         return FORMATS[name].finder
 
     values = _text_list(entry, "values", where)
-    if any(_has_span(FORMATS["secret"].finder, value) for value in values):
+    _refuse_invisible(values, f"{where}: 'values'")
+    if any(_has_span(FORMATS["secret"].finder, as_phrase(value)) for value in values):
         raise ValueError(
             f"{where}: 'values' holds a secret. Do not write secrets into this file; "
             'use "format": "secret" (--format secret), which finds them by their form'
@@ -392,16 +440,21 @@ def _item_finder(entry: Mapping[str, Any], where: str) -> _Finder:
     return _phrase_finder(values)
 
 
+def _refuse_invisible(phrases: Iterable[str], where: str) -> None:
+    if not all(map(as_phrase, phrases)):
+        raise ValueError(f"{where} holds a phrase without a visible character")
+
+
 def _pattern_finder(entry: Mapping[str, Any], where: str) -> _Finder:
     if not _is_text(entry["pattern"]):
         raise ValueError(f"{where}: 'pattern' must be a text that is not empty")
     try:
-        finder = _regex_finder(re.compile(entry["pattern"]))
+        finder = _line_finder(entry["pattern"])
     except re.error as exc:
         raise ValueError(f"{where}: 'pattern' is no regular expression ({exc})") from exc
     for key, expected in (("must_hit", True), ("must_pass", False)):
         for index, example in enumerate(_text_list(entry, key, where)):
-            if _has_span(finder, example) != expected:
+            if _has_span(finder, as_read(example)) != expected:
                 verb = "does not find" if expected else "finds"
                 raise ValueError(f"{where}: 'pattern' {verb} its example {key}[{index}]")
     return finder
@@ -421,7 +474,7 @@ def _has_span(finder: _Finder, text: str) -> bool:
 def _refuse_blocked_replacements(policy: Policy) -> None:
     """Refuses a replacement that would be blocked itself in a document it is written into."""
     for item in policy.items:
-        hits = find(policy, unicodedata.normalize("NFC", item.replacement))
+        hits = find(policy, as_phrase(item.replacement))
         for classification in CLASSIFICATIONS:
             if action(item, classification) != "block":
                 continue
