@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import bisect
 import dataclasses
 import html
 import re
@@ -22,6 +23,7 @@ import pii_policy
 # Stands between texts that belong to different blocks, and where a picture is. No phrase holds it.
 BREAK = "\ufffc"
 
+_Span = tuple[int, int]
 _Edit = tuple[int, int, str]  # Start and end in the text of a reading, and what takes the place.
 
 
@@ -69,18 +71,50 @@ class Reading:
         )
 
     def source_span(self, start: int, end: int) -> tuple[int, int]:
-        """Returns the part of the source that text[start:end] comes from."""
-        # The words of a drawing can follow each other in another order than in its source.
-        return min(self.starts[start:end]), max(self.ends[start:end])
+        """Returns the part of the source that text[start:end] comes from, where the reading keeps its order."""
+        return self.starts[start], self.ends[end - 1]
+
+    def pieces(self, start: int, end: int) -> tuple[_Span, ...]:
+        """Returns the parts of the source that text[start:end] comes from, without what lies between them.
+
+        Between them are markup that a reader does not see, addresses of links, comments and, where the words
+        of a drawing are put together, other words of the drawing.
+        """
+        return _united(zip(self.starts[start:end], self.ends[start:end]))
 
 
 @dataclasses.dataclass(frozen=True)
 class Place:
-    """A place of an item in a source: source[start:end], with the markup that splits it."""
+    """A place of an item in a source.
+
+    Attributes:
+        item: The item.
+        pieces: Start and end of each part of the source that belongs to it, in source order.
+    """
 
     item: pii_policy.Item
-    start: int
-    end: int
+    pieces: tuple[_Span, ...]
+
+    @property
+    def start(self) -> int:
+        return self.pieces[0][0]
+
+    @property
+    def end(self) -> int:
+        """Where it ends; source[start:end] also holds what lies between the pieces."""
+        return self.pieces[-1][1]
+
+    def overlaps(self, other: Place) -> bool:
+        return any(start < last and first < end for start, end in self.pieces for first, last in other.pieces)
+
+    def is_inside(self, pieces: Sequence[_Span]) -> bool:
+        """Returns whether each piece starts and ends in one of `pieces`. Markup may lie between those."""
+        if self.start < pieces[0][0] or pieces[-1][1] < self.end:
+            return False
+        return all(
+            any(first <= start < last for first, last in pieces) and any(first < end <= last for first, last in pieces)
+            for start, end in self.pieces
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -118,37 +152,108 @@ class Embedded:
 # --- Searching -----------------------------------------------------------------------------------
 
 
-def find_places(policy: pii_policy.Policy, readings: Iterable[Reading]) -> list[Place]:
+def find_places(policy: pii_policy.Policy, readings: Iterable[Reading], borders: Sequence[int] = ()) -> list[Place]:
     """Finds every item in the readings of one source.
+
+    Args:
+        policy: The matrix.
+        readings: The readings.
+        borders: Positions in the source, in order, over which no place may run. `block_borders` gives them.
 
     Returns:
         The places in source order. Places of one item never overlap each other, but those of two items may.
     """
-    allowed: list[tuple[int, int]] = []
+    allowed: list[tuple[_Span, ...]] = []
     found: list[Place] = []
     for reading in map(_normalized, _with_decoded_addresses(readings)):
         # A phrase may run over a line break. A number or a pattern may not, or columns of
         # numbers would become card numbers.
         phrases = re.sub(r"\s", " ", reading.text)
         lines = reading.text.replace(BREAK, "\n")
-        allowed += [reading.source_span(*span) for span in pii_policy.allowed_spans(policy, phrases)]
+        allowed += [reading.pieces(*span) for span in pii_policy.allowed_spans(policy, phrases)]
         hits = [hit for hit in pii_policy.find(policy, phrases) if "values" in hit.item.fields]
         if not reading.phrases_only:
-            hits += [hit for hit in pii_policy.find(policy, lines) if "values" not in hit.item.fields]
-        found += [Place(hit.item, *reading.source_span(hit.start, hit.end)) for hit in hits]
+            others = [hit for hit in pii_policy.find(policy, lines) if "values" not in hit.item.fields]
+            hits += others
+            if borders:
+                hits += _hits_within_blocks(policy, reading.text, others)
+        found += [Place(hit.item, reading.pieces(*_without_space(lines, hit.start, hit.end))) for hit in hits]
 
+    if borders:
+        found = _within_borders(found, borders)
+    return _united_places(place for place in found if not any(place.is_inside(pieces) for pieces in allowed))
+
+
+def _united_places(found: Iterable[Place]) -> list[Place]:
+    """Returns the places in source order, with those of one item that overlap put together."""
     places: list[Place] = []
-    last: dict[str, int] = {}  # Item id to the index of its last place.
+    last: dict[str, list[Place]] = {}  # Item id to its places that can still overlap the next one.
     for place in sorted(found, key=lambda place: (place.start, place.end)):
-        if any(start <= place.start and place.end <= end for start, end in allowed):
+        start = place.start
+        apart: list[Place] = []
+        for other in last.get(place.item.id, ()):
+            if other.overlaps(place):
+                place = Place(place.item, _united((*other.pieces, *place.pieces)))
+            elif other.end <= start:
+                places.append(other)
+            else:
+                apart.append(other)
+        last[place.item.id] = [*apart, place]
+    for others in last.values():
+        places += others
+    return sorted(places, key=lambda place: (place.start, place.end))
+
+
+def _hits_within_blocks(
+    policy: pii_policy.Policy, text: str, hits: Iterable[pii_policy.Hit]
+) -> Iterator[pii_policy.Hit]:
+    """Yields what a hit that runs over several blocks hides: the hits of its item in each block alone."""
+    for hit in hits:
+        if BREAK not in text[hit.start : hit.end]:
             continue
-        index = last.get(place.item.id)
-        if index is not None and place.start < places[index].end:
-            places[index] = dataclasses.replace(places[index], end=max(place.end, places[index].end))
+        end = text.find(BREAK, hit.end)
+        blocks = re.compile(f"[^{BREAK}]+").finditer(
+            text, text.rfind(BREAK, 0, hit.start) + 1, len(text) if end < 0 else end
+        )
+        for block in blocks:
+            for inner in pii_policy.find(policy, block.group()):
+                if inner.item.id == hit.item.id:
+                    yield pii_policy.Hit(hit.item, block.start() + inner.start, block.start() + inner.end)
+
+
+def _within_borders(places: Iterable[Place], borders: Sequence[int]) -> list[Place]:
+    """Leaves out the places that run over a border, and those that are only the start of such a place.
+
+    Without its start, "Contact:" in one cell, the rest in the next cell would stay and nothing would find it.
+    A phrase has no such rest.
+    """
+    within: list[Place] = []
+    cut: set[tuple[str, int]] = set()
+    for place in places:
+        if bisect.bisect_right(borders, place.start) >= bisect.bisect_left(borders, place.end):
+            within.append(place)
+        elif "values" not in place.item.fields:
+            cut.add((place.item.id, place.start))
+    return [place for place in within if (place.item.id, place.start) not in cut]
+
+
+def _without_space(text: str, start: int, end: int) -> _Span:
+    """Leaves out the space around a hit. A pattern may take it, but it can hold two blocks apart."""
+    hit = text[start:end]
+    if hit.isspace():
+        return start, end
+    return start + len(hit) - len(hit.lstrip()), end - len(hit) + len(hit.rstrip())
+
+
+def _united(spans: Iterable[_Span]) -> tuple[_Span, ...]:
+    """Returns the spans in order, with those that touch or overlap put together."""
+    united: list[_Span] = []
+    for start, end in sorted(spans):
+        if united and start <= united[-1][1]:
+            united[-1] = (united[-1][0], max(end, united[-1][1]))
         else:
-            last[place.item.id] = len(places)
-            places.append(place)
-    return places
+            united.append((start, end))
+    return tuple(united)
 
 
 def _with_decoded_addresses(readings: Iterable[Reading]) -> Iterator[Reading]:
@@ -212,6 +317,12 @@ _LINE_MARKS = re.compile(
     re.MULTILINE,
 )
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n.*?\n(?:---|\.\.\.)(?=\s|\ufffc|\Z)", re.DOTALL)
+# A line that starts an item or a row, a line that is a block of its own, and the second line of a table.
+_STARTS_ITEM = re.compile(r"[ \t>]*(?:[-*+:]|#\.|\(?\d{1,9}[.)]|\[\^[^\]\s]+\]:)[ \t]")
+_STARTS_FIELD = re.compile(r"[ \t]*(?:-|[\w.-]+:)(?:\s|\Z)")
+_IS_ALONE = re.compile(r"[ \t>]*(?:#{1,6}[ \t].*|\|.*)|[\W_]*", re.DOTALL)
+_TABLE_RULE = re.compile(r"[ \t>]*(?=[^|+]*[|+])[|+]?[ \t]*:?-+:?[ \t]*(?:[|+][ \t]*:?-+:?[ \t]*)*[|+]?\s*")
+_CELL_BORDER = re.compile(r"(`+).*?\1|\\.|(\|)")  # Not in code and not escaped.
 _FRONT_MATTER_MARKS = re.compile(r"""^[ \t-]*(?:[\w.-]+:[ \t]+)?["']?|["']?[ \t]*$""", re.MULTILINE)
 
 
@@ -342,6 +453,42 @@ def paired_signs(text: Reading, *, markdown: bool) -> list[Pair]:
     """Finds the tags, and in Markdown also the other signs, that a reader does not see and that come in pairs."""
     visible, _, _, pairs = _markup_parts(_with_blocks_apart(text) if markdown else text)
     return pairs + _without_markdown(visible)[1] if markdown else pairs
+
+
+def block_borders(text: Reading, *, markdown: bool) -> list[int]:
+    """Returns the positions in the source where a block starts or ends, in order.
+
+    Blocks are paragraphs, headings, items of lists, rows and cells of tables, and fields of the front matter.
+    What runs over a border cannot be replaced without joining two of them.
+    """
+    visible = _markup_parts(_with_blocks_apart(text) if markdown else text)[0]
+    signs = [index for index, char in enumerate(visible.text) if char == BREAK]
+    if markdown:
+        signs += _line_and_cell_borders(visible)
+    return sorted({side for index in signs for side in visible.source_span(index, index + 1)})
+
+
+def _line_and_cell_borders(text: Reading) -> Iterator[int]:
+    """Yields the line breaks of Markdown at which a block ends, and the borders of table cells."""
+    front = _FRONT_MATTER.match(text.text)
+    # The line break of a <br> is longer in the source. The same item or cell goes on after it.
+    shown = "".join(
+        " " if char == "\n" and text.ends[index] - text.starts[index] > 1 else char
+        for index, char in enumerate(text.text)
+    )
+    lines = list(re.finditer(r"([^\n\ufffc]*)([\n\ufffc]|\Z)", shown))
+    was_alone = is_table = False
+    for index, line in enumerate(lines):
+        follows = index > 0 and lines[index - 1][2] == "\n"
+        is_head = "|" in line[1] and line[2] == "\n" and _TABLE_RULE.fullmatch(lines[index + 1][1])
+        is_table = bool(is_head or _TABLE_RULE.fullmatch(line[1]) or (is_table and follows and "|" in line[1]))
+        is_alone = is_table or _IS_ALONE.fullmatch(line[1]) is not None
+        starts = _STARTS_FIELD if front and line.start() < front.end() else _STARTS_ITEM
+        if follows and (was_alone or is_alone or starts.match(line[1])):
+            yield line.start() - 1
+        if is_table or line[1].lstrip(" \t>").startswith("|"):
+            yield from (border.start(2) + line.start() for border in _CELL_BORDER.finditer(line[1]) if border[2])
+        was_alone = is_alone
 
 
 def markup_spans(text: str) -> Iterator[tuple[str, int, int]]:

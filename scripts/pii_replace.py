@@ -170,7 +170,8 @@ class Replacer:
 
         contexts = _MarkdownContexts(shadow)
         reading, _ = pii_text.split_embedded(shadow)
-        places = self._chosen(pii_text.text_readings(reading))
+        borders = pii_text.block_borders(reading, markdown=True)
+        places = self._chosen(pii_text.text_readings(reading), borders)
         pairs = pii_text.paired_signs(reading, markdown=True) if places else []
         rewritten: set[_Span] = set()
         for place in places:
@@ -278,7 +279,8 @@ class Replacer:
                     start, end = match.span("path")
                     shadow = f"{shadow[:start]}{'x' * (end - start)}{shadow[end:]}"
             reading, _embedded = pii_text.split_embedded(shadow)
-            places = self._chosen(pii_text.markup_readings(reading))
+            borders = pii_text.block_borders(reading, markdown=False)
+            places = self._chosen(pii_text.markup_readings(reading), borders)
             if not places:
                 break
             pairs = pii_text.paired_signs(reading, markdown=False)
@@ -424,9 +426,13 @@ class Replacer:
 
     # --- Places -----------------------------------------------------------------------------------
 
-    def _chosen(self, readings: Iterable[pii_text.Reading]) -> list[pii_text.Place]:
-        """Returns the places to replace in text order; of those that overlap, the longest."""
-        places = pii_text.find_places(self._search, readings)
+    def _chosen(self, readings: Iterable[pii_text.Reading], borders: Sequence[int] = ()) -> list[pii_text.Place]:
+        """Returns the places to replace in text order; of those that overlap, the longest.
+
+        What runs over one of the `borders` stays, because the border would go with it. The check of the
+        finished files reports it.
+        """
+        places = pii_text.find_places(self._search, readings, borders)
         blocked = [place for place in places if self._replaces(place.item.id)]
         chosen: list[pii_text.Place] = []
         for place in sorted(blocked, key=lambda place: place.start - place.end):
@@ -621,6 +627,9 @@ _FENCED = re.compile(
     r"(?P<code>.*?)(?:^[ \t>]*(?P=fence)[`~]*[ \t]*\r?$|\Z)",
     re.MULTILINE | re.DOTALL,
 )
+_CODE_ATTRIBUTE = re.compile(
+    r"""\.(?P<class>[^\s{}]+)|class=(?P<classes>"[^"]*"|'[^']*'|[^\s{}]+)|[^\s{}=]+(?:=(?:"[^"]*"|'[^']*'|[^\s{}]*))?"""
+)
 _INDENTED_LINE = r"(?: {4}|\t)[^\n]*\S[^\n]*(?:\n|\Z)"
 _INDENTED = re.compile(rf"^{_INDENTED_LINE}(?:(?:[ \t]*\n)*{_INDENTED_LINE})*", re.MULTILINE)
 _LIST_ITEM = re.compile(r"[ \t]*(?:[-*+:~]|\(?(?:\d+|[A-Za-z#@]\w*)[.)]|\[\^[^\]]+\]:)[ \t]")
@@ -654,9 +663,18 @@ def _code_blocks(source: str) -> Iterator[tuple[int, int, bool]]:
     position = _front_matter_end(source)
     for match in _FENCED.finditer(source, position):
         yield from _indented_blocks(source, position, match.start())
-        yield *match.span("code"), re.search(r"\bmermaid\b", match["info"], re.IGNORECASE) is not None
+        yield *match.span("code"), "mermaid" in _classes(match["info"])
         position = match.end()
     yield from _indented_blocks(source, position, len(source))
+
+
+def _classes(info: str) -> set[str]:
+    """Returns the classes that Pandoc gives a code block, by which kami-ko knows a picture: "a {.b class=c}"."""
+    name, _, attributes = info.lower().partition("{")
+    classes = {name.strip()}
+    for part in _CODE_ATTRIBUTE.finditer(attributes):
+        classes.update([part["class"]] if part["class"] else (part["classes"] or "").strip("\"'").split())
+    return classes
 
 
 def _indented_blocks(source: str, start: int, end: int) -> Iterator[tuple[int, int, bool]]:
@@ -759,7 +777,7 @@ class _PictureFiles:
         """Copies every file that the manuscript refers to, and yields the edits that name the copies."""
         for match in _FENCED.finditer(manuscript, _front_matter_end(manuscript)):
             path = match["code"].strip(" \t\r\n>")
-            if re.search(r"\bkami-visual\b", match["info"]) and (self._source / path).is_file():
+            if "kami-visual" in _classes(match["info"]) and (self._source / path).is_file():
                 start = match.start("code") + match["code"].index(path)
                 new = self._copied(self._source / path, self._copy_contract)
                 if new != path:
