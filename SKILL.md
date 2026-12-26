@@ -44,9 +44,9 @@ metadata:
    - 윤문은 비공개정보를 보지 않는다. 공개등급이 정해지는 `build`에서 다룬다(아래 「비공개정보」).
    - 도메인 용어 사전(`confirmed` 자동 적용 / `uncertain` 원문 유지+플래그) → `im-not-ai` 국소 복원 3종 → 수치 보존·과변화(`max_change_rate_warn`/`abort`) 문단 롤백 → 5축 `verify_gates` 검증 → 구조 블록 바이트 복원.
 
-## 양식과 공개등급 고르기
+## 양식 고르기와 공개등급 확인
 1. `rfm.py forms list`로 회사의 양식, 계층(`layer`), 산출 형식(`outputs`), 문서별 값(`values`)을 본다.
-2. 요청에 맞는 양식을 고른다. 공개등급(문서분류)은 고르지 않는다. 사용자가 이미 말했으면 그대로 쓰고 다시 묻지 않는다. 말하지 않았으면 공개등급을 내부용·대외비·외부 배포용 중에서 사용자에게 묻는다. 내부용이라고 가정하지 않는다. 정해지면 한 줄로 알린다. 예: `양식: 기본 보고서(report) · 문서분류: 내부용`.
+2. 요청에 맞는 양식을 고른다. 공개등급(문서분류, `--classification`)은 사용자가 정한다. 이미 말했으면 그대로 쓰고 다시 묻지 않는다. 말하지 않았으면 내부용·대외비·외부 배포용 중에서 묻는다. 내부용이라고 가정하지 않는다. 둘이 정해지면 한 줄로 알린다. 예: `양식: 기본 보고서(report) · 공개등급: 내부용`.
 3. `required`가 `true`인 값을 원고와 요청에서 찾아 `--set 키=값`으로 준다. 찾지 못한 값은 지어내지 않고 묻는다.
 
 | 계층 | 간섭 범위 |
@@ -92,14 +92,19 @@ metadata:
 ## 비공개정보 (항목 × 공개등급)
 무엇이 비공개이고 등급마다 `allow` · `warn` · `block` 중 무엇인지는 회사 폴더의 `pii_policy.json`에 있다. 형식과 등록 명령은 `culture/README.md`에 있다.
 
-1. `build`는 `block` 항목을 원고·`facts.json`·문서별 값·양식 문구·그림의 **사본**에서 대체 표현으로 바꾼 뒤 렌더한다. `finalize`는 문서 제목에서도 바꾼다. 원본 파일은 고치지 않는다. 내부용은 매트릭스를 읽지 않는다.
-2. 완성본을 다시 검사한 결과가 `build` · `finalize` · `publish-check` 출력의 `pii`와 회차의 `rfm/pii_report.json`에 있다. 발행을 막지 않는다. 다음 순서로 사용자에게 알린다.
-   - `not_replaced`: 바꾸지 못하고 남은 차단 구문. **가장 먼저** 위치와 함께 알린다. 이웃한 표 칸·행, 목록 항목, 문단에 걸친 구문은 바꾸면 표나 목록이 깨지므로 걸친 채로는 바꾸지 않는다. 그중 한 칸이나 한 문단 안에서 온전히 맞는 부분만 바꾸고, 남은 부분은 여기에 원고의 줄로 적는다. 원고나 양식을 고쳐 다시 `build`할 수 있으면 그렇게 한다. `picture from assets/visual-002.svg`는 회차 폴더의 그 그림 속 글자다. 이웃한 글자 요소 둘로 나뉜 구문은 바꾸지 않고 여기에 알리므로 원본 SVG를 고친다.
-   - `replaced`: 무엇을 무엇으로 몇 번 바꿨는지. 작성기가 `facts.json`도 읽는 양식에서는 그 자리도 센다.
+1. `build`는 `block` 항목을 원고·`facts.json`·문서별 값·양식 문구·그림의 **사본**에서 대체 표현으로 바꾼 뒤 렌더한다. `finalize`는 `--subject`로 받은 제목에서도 바꾼다. 원본 파일은 고치지 않는다.
+2. 완성본을 다시 검사한 결과가 `build` · `finalize` · `publish-check` 출력의 `pii`와 회차·패키지의 `rfm/pii_report.json`에 있다. 제목까지 검사한 결과는 패키지의 것이다. 발행을 막지 않는다. 다음 순서로 사용자에게 알린다.
+   - `not_replaced`: 바꾸지 못하고 남은 차단 구문. **가장 먼저** 위치와 함께 알린다. 원고나 양식을 고쳐 다시 `build`할 수 있으면 그렇게 한다.
+     - 이웃한 표 칸·행, 목록 항목, 문단에 걸친 구문은 바꾸면 표나 목록이 깨지므로 그대로 둔다. 한 칸이나 한 문단 안에서 온전히 맞는 부분만 바꾸고, 남은 부분을 원고의 줄로 적는다.
+     - `picture from assets/visual-002.svg`는 회차 폴더의 그 그림 속 글자다. 이웃한 글자 요소 둘로 나뉜 구문은 바꾸지 않으므로 원본 SVG를 고친다.
+   - `replaced`: 무엇을 무엇으로 몇 번 바꿨는지. `composer`가 있는 양식에서는 `facts.json`에서 바꾼 자리도 센다.
    - `warnings`: 바꾸지 않고 남긴 항목. 그대로 둘지는 사용자가 정한다.
    - `not_inspected`: 화소로 된 그림이나 글자를 도형으로 그린 그림처럼 읽지 못한 것. 검사하지 못했다고 말한다.
 3. 밖으로는 `distributable`에 있는 파일만 보낸다. 패키지 폴더째 보내지 않는다. `rfm/` · `assets/` · `build.json`에는 원래 구문과 로컬 경로가 남는다.
-4. 바꾼 원고를 kami-ko의 Pandoc으로 다시 읽어, 다른 글이나 문서 구조가 달라졌으면 렌더하기 전에 멈추고 항목 id와 원고의 줄을 알린다. 그 줄의 기호를 풀어 쓴다. 바꾼 뒤 렌더가 실패하면 오류에 바꾼 항목의 id가 있다. `facts.json`에서만 바꾼 항목도 나온다. Mermaid 그림에서 라벨을 끝내는 `]` 같은 부호는 전각(`［고객사］`)으로 그리고, 그래도 그릴 수 없으면 멈추고 그림의 줄을 알린다. 바꾸지 않은 원고로 대신 만들지 않는다. 그 구문이 있는 자리의 원고를 고쳐 다시 `build`한다.
+4. 바꾸지 못해 멈추면 오류가 가리키는 자리, 자리가 없으면 그 항목의 구문이 있는 자리의 원고를 고쳐 다시 `build`한다. 바꾸지 않은 원고로 대신 만들지 않는다.
+   - 렌더 전: 바꿀 곳을 원고에서 찾지 못하거나, 바꾼 원고를 kami-ko의 Pandoc으로 다시 읽었을 때 다른 글이나 문서 구조가 달라졌으면 멈춘다. 오류에 항목 id와 원고의 줄이 있다. 그 줄의 강조·링크 같은 기호를 빼거나 문장을 바꿔 쓴다.
+   - Mermaid 그림: 라벨을 끝내는 `]` 같은 부호는 전각(`［고객사］`)으로 그린다. 그래도 그릴 수 없으면 멈추고 줄을 알린다.
+   - 렌더 중: 오류에 바꾼 항목의 id가 있다. `facts.json`에서만 바꾼 항목도 나온다.
 5. 등록은 사용자가 말로 명시했을 때만 `pii add`로 하고 한 줄로 보고한다. 경고를 보고 스스로 등록하거나 등록을 권하지 않는다.
 
 ## 내보내기 검사
@@ -129,7 +134,7 @@ python3 -B scripts/rfm.py pii show                                # 비공개정
 python3 -B scripts/rfm.py pii add --name "이름" --value "구문" --external block --replacement "[고객사]" --reason "이유"  # 등록·수정. 사용자가 명시했을 때만
 python3 -B scripts/rfm.py pii remove <id>                         # 항목 삭제. 사용자가 명시했을 때만
 python3 -B scripts/rfm.py pii check <파일 또는 폴더> --classification external  # 바꾸지 않고 검사만 한다
-# --form을 빼면 report다. 회사가 켜져 있으면 build와 form-spec에 --classification이 꼭 있어야 한다. active_culture가 OFF면 안내만 반환하고, 활성이면 Fail-Closed다.
+# --form을 빼면 report다. 회사가 켜져 있으면 build와 form-spec에 --classification이 꼭 있어야 한다. 회사가 꺼져 있으면 form-spec은 안내만 반환하고, build는 L0으로 렌더하고, forms와 pii는 오류로 끝난다. 켜져 있으면 Fail-Closed다.
 python3 -B scripts/rfm.py publish-check --build-json <패키지>/build.json --polish-report <패키지>/rfm/polish_report.json --user-approved
 # kami-ko deliver 품질 경고(visuals_coverage / table_svg_coverage)는 기본 Fail-Closed 차단하며, 예외 승인 시에만 --allow-deliver-warn-reason "<사유>"를 전달한다.
 # rfm/form.json이 tables: native면 table_svg_coverage를, 표 위주 양식 minutes·work-summary면 visuals_coverage를 적용하지 않고 deliver_warnings_not_applicable에 적는다.

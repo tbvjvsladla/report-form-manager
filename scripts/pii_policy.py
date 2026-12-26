@@ -84,8 +84,6 @@ class Policy:
     allow: tuple[Mapping[str, str], ...]
 
 
-# --- Built-in formats ----------------------------------------------------------------------------
-
 # Korean particles follow a value without a space, so the edges below are ASCII classes and not \b.
 _EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9])")
 _KR_PHONE = re.compile(r"(?:(?<!\d)0|\+82[ .-]?0?)1[016789][ .-]?\d{3,4}[ .-]?\d{4}(?!\d)")
@@ -202,9 +200,6 @@ FORMATS: Mapping[str, _Format] = {
 }
 
 
-# --- Texts as a search reads them ----------------------------------------------------------------
-
-
 def is_invisible(char: str) -> bool:
     """Returns whether a character shows nothing and takes no space, such as a zero-width space or a BOM."""
     return unicodedata.category(char) == "Cf"
@@ -226,9 +221,6 @@ def as_read(text: str) -> str:
 def as_phrase(text: str) -> str:
     """Returns a registered phrase as a document is read: with one plain space for each gap and none around it."""
     return " ".join(as_read(text).split())
-
-
-# --- Using a matrix ------------------------------------------------------------------------------
 
 
 def action(item: Item, classification: str) -> str:
@@ -283,9 +275,6 @@ def _merged(spans: Iterable[_Span]) -> list[_Span]:
         else:
             merged.append((start, end))
     return merged
-
-
-# --- Reading and checking the file ---------------------------------------------------------------
 
 
 def load_policy(path: Path) -> Policy:
@@ -483,9 +472,6 @@ def _refuse_blocked_replacements(policy: Policy) -> None:
                 raise ValueError(
                     f"item {item.id!r}: its replacement is blocked in {classification} documents by {blocking}"
                 )
-
-
-# --- Commands ------------------------------------------------------------------------------------
 
 
 def show(path: Path) -> dict[str, Any]:

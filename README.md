@@ -27,7 +27,7 @@
 4. **회차·확정·발행 게이트 (`rfm.py build` → `rfm.py finalize` → `rfm.py publish-check`)**:
    - `build`는 호출한 프로젝트의 `temp/rfm-work/`에 한 회차를 `kami-ko`로 렌더하고 초안 검사를 합니다. `finalize`는 최종 검사를 통과한 회차만 `Generation_docs/`의 정식 패키지로 만듭니다. 참고 자료는 패키지의 `rfm/`에 들어갑니다.
    - 회사 프로필, 양식(`--form`), 문서별 값(`--set`), 문서분류(`--classification`) 순으로 합성합니다. 양식이 선언한 계층보다 넓게 간섭하면 거절합니다.
-   - 회사 폴더의 `pii_policy.json`에서 그 공개등급에 차단된 구문은 사본에서 대체 표현으로 바꿔 렌더하고, 완성본을 다시 검사해 `rfm/pii_report.json`으로 알립니다. 발행을 막지는 않습니다. 밖으로는 보고의 `distributable` 파일만 보냅니다.
+   - `build`는 회사 폴더의 `pii_policy.json`이 문서의 공개등급에서 차단하는 구문을 사본에서 대체 표현으로 바꿔 렌더합니다. 바꾼 원고를 다시 읽어 다른 글이나 구조가 달라졌으면 렌더하지 않고 멈춥니다. 표 칸이나 문단에 걸쳐 바꾸지 않은 구문은 보고에 남깁니다. 완성본을 다시 검사한 결과는 `rfm/pii_report.json`에 적으며, 남은 구문이 있어도 발행을 막지 않습니다. 밖으로는 이 보고의 `distributable`에 있는 파일만 보냅니다.
    - 브랜드 프로필이나 로고 파일이 누락·손상되면 기본 양식으로 조용히 폴백하지 않고 즉시 중단(Fail-Closed)합니다.
    - 최종 발행은 `brand_applied` ∧ `deliver.ready`(`facts.json` 포함) ∧ `deliver_warnings_resolved`(`visuals_coverage`·`table_svg_coverage` 미해소 `WARN` 없음, 또는 명시적 `--allow-deliver-warn-reason`. 편집 가능한 표를 쓰는 양식과 표 위주 양식에는 해당 경고를 적용하지 않습니다) ∧ `unresolved_aborts == []` ∧ `user_approved` 조건을 모두 충족할 때만 허용합니다.
 
@@ -66,7 +66,7 @@ active_culture: null          # <company_slug> | null (도메인 특화 OFF)
 | `/rfm-term` | `[research\|add\|list] <표현/지시>` | 어색한 직역·내부 용어 리서치 → 교정안 제안 → 승인 후 `domain_lexicon.json` 등록 |
 | `/rfm-guideline` | `[show\|add] <표지·문체·구조 지침>` | 표지 CSS·`brand_profile.json`·`report_guidelines.md` 조회 및 추가 |
 | `/rfm-polish` | `<input.md> [--preset ...]` | 3단계 윤문 실행 + Before/After Diff 및 `terminology_review` 검토 플래그 출력 |
-| `/rfm-publish` | `<polished.md> <title>` | 양식·문서분류 선택 → `build` 회차 → 쪽 그림 확인 → `finalize` 패키지 → 4대 발행 게이트 검증 |
+| `/rfm-publish` | `<polished.md> <title>` | 양식 선택·공개등급 확인 → `build` 회차 → 쪽 그림 확인 → `finalize` 패키지 → 비공개정보 보고 → 4대 발행 게이트 검증 |
 
 ---
 

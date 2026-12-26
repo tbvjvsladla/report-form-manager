@@ -92,8 +92,6 @@ class Replacer:
         self._search = dataclasses.replace(policy, items=(*policy.items, *stand_in_items))
         self._writes_stand_ins = stand_ins
 
-    # --- Texts without markup ---------------------------------------------------------------------
-
     def text(self, text: str, file: str | None = None, where: str = "") -> str:
         """Returns a text without markup, searched as one block: a line break is a space, as in a paragraph.
 
@@ -173,8 +171,6 @@ class Replacer:
         for place in places:
             self._record(place.item, file, self.masked(where))
         return pii_markdown.edited(text, [(place.start, place.end, encode(self._new(place))) for place in places])
-
-    # --- Markdown ---------------------------------------------------------------------------------
 
     def markdown(self, source: str, file: str, pictures: _PictureFiles | None = None) -> str:
         """Returns Markdown for Pandoc.
@@ -339,8 +335,6 @@ class Replacer:
     def _draw_mermaid(self, code: str) -> str:
         return self._drawn("mermaid", "drawing.mmd", code)
 
-    # --- HTML and SVG -----------------------------------------------------------------------------
-
     def markup(self, source: str, file: str, folder: Path | None = None) -> str:
         """Returns HTML or SVG. A picture that kami-ko generated is drawn again from its replaced spec.
 
@@ -420,8 +414,6 @@ class Replacer:
             write_text(source_file, source)
             kami_ko.run_kami_ko(self._program, command, source_file, drawing)
             return read_text(drawing)
-
-    # --- The files of a manuscript ----------------------------------------------------------------
 
     def copy_manuscript(self, manuscript: Path, folder: Path, *, records_facts: bool = False) -> Path:
         """Writes a manuscript, its facts.json and the files that kami-ko opens for it into a new folder.
@@ -519,8 +511,6 @@ class Replacer:
         """Returns the name of a field in data. A pattern may fit only the key alone."""
         return f"{where}.{self.masked(key)}".lstrip(".")
 
-    # --- Places -----------------------------------------------------------------------------------
-
     def _chosen(
         self, readings: Iterable[pii_text.Reading], borders: Sequence[int] | None = None
     ) -> list[pii_text.Place]:
@@ -615,9 +605,6 @@ class Replacer:
         yield (place.start, place.end, f"{before}{encode(self._new(place))}{after}"), place.item
 
 
-# --- Small helpers -------------------------------------------------------------------------------
-
-
 def read_text(path: Path) -> str:
     """Reads a file without changing its line ends, because kami-ko compares pictures byte by byte."""
     return path.read_bytes().decode("utf-8")
@@ -681,7 +668,6 @@ def _texts(value: Any) -> Iterator[str]:
             yield from _texts(item)
 
 
-
 def _references_without_spaces(text: str) -> str:
     return pii_markdown.references(text).replace(" ", "&#32;")
 
@@ -698,8 +684,6 @@ def _css_string(text: str) -> str:
 def _script_string(text: str) -> str:
     return re.sub(r"[\"'\\<>&]", lambda match: f"\\u{ord(match.group()):04x}", text)
 
-
-# --- Where a place in HTML or SVG is -------------------------------------------------------------
 
 _GENERATED = re.compile(
     r"""<svg\b(?=(?:[^<>"]|"[^"]*")*?\sdata-kami-(?P<kind>spec|code-spec)="(?P<spec>[^"]*)")"""
@@ -736,8 +720,6 @@ class _Tags:
             return pii_markdown.percent
         return html.escape if attribute[2] or attribute[3] else _references_without_spaces
 
-
-# --- The pictures of a manuscript ----------------------------------------------------------------
 
 _PICTURE_SUFFIXES = {".svg", ".png", ".jpg", ".jpeg", ".webp"}
 

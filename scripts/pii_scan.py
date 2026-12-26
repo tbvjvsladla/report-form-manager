@@ -6,7 +6,6 @@ not read, so that nobody takes an unread file for a clean one.
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import io
 import itertools
 import os
@@ -165,13 +164,13 @@ class _Scan:
 
     Attributes:
         inspected: The number of files that were read.
-        drawings: Drawings by the hash of a file that shows them as shapes or pixels.
+        drawings: Drawings by the content of a file that shows them as shapes or pixels.
         has_all_drawings: Whether every drawing of the document is there.
     """
 
     def __init__(self, policy: pii_policy.Policy, classification: str) -> None:
         self.inspected = 0
-        self.drawings: Mapping[str, _Drawing] = {}
+        self.drawings: Mapping[bytes, _Drawing] = {}
         self.has_all_drawings = False
         self._policy = policy
         self._classification = classification
@@ -232,9 +231,6 @@ class _Scan:
         ]
 
 
-# --- Folders and files ---------------------------------------------------------------------------
-
-
 def _check_folder(scan: _Scan, folder: Path) -> None:
     def shown(path: str) -> str:
         parts = Path(path).relative_to(folder).parts
@@ -257,22 +253,18 @@ def _check_folder(scan: _Scan, folder: Path) -> None:
             _check_file(scan, Path(path), shown(path))
 
 
-def _drawings(folder: Path) -> dict[str, _Drawing]:
+def _drawings(folder: Path) -> dict[bytes, _Drawing]:
     """Finds the drawings below a folder that kami-ko also wrote as shapes and pixels."""
-    found: dict[str, _Drawing] = {}
+    found: dict[bytes, _Drawing] = {}
     for shapes in sorted(folder.rglob(f"*{_SHAPES_SUFFIX}")):
         source = shapes.with_name(shapes.name.removesuffix(_SHAPES_SUFFIX) + ".svg")
         try:
             drawing = _Drawing(f"{folder.name}/{source.relative_to(folder).as_posix()}", source.read_bytes())
             for copy in (shapes, source.with_suffix(".png")):
-                found[_hash(copy.read_bytes())] = drawing
+                found[copy.read_bytes()] = drawing
         except OSError:
             continue  # What has no source is listed as not inspected where it is met.
     return found
-
-
-def _hash(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 def _check_file(scan: _Scan, path: Path, file: str) -> None:
@@ -300,7 +292,7 @@ def _check_content(scan: _Scan, data: bytes, suffix: str, file: str, where: str)
     """Checks a file, or a file inside another one, and returns whether it was read."""
     if suffix in _FONTS or data.startswith(_FONT_STARTS):
         return False
-    drawing = scan.drawings.get(_hash(data))
+    drawing = scan.drawings.get(data)
     if drawing:
         data, suffix = drawing.data, ".svg"
         where = f"{where}, {drawing.label(scan)}".removeprefix(", ")
@@ -334,9 +326,6 @@ def _check_content(scan: _Scan, data: bytes, suffix: str, file: str, where: str)
             _check_content(scan, inner.data, kind, file, inner_where)
     # The title of a picture of shapes says nothing about its words.
     return suffix != ".svg" or not any(picture.is_outline for picture in pictures)
-
-
-# --- DOCX and PPTX -------------------------------------------------------------------------------
 
 
 def _check_office(scan: _Scan, data: bytes, file: str) -> bool:
@@ -410,9 +399,6 @@ def _office_texts(element: ET.Element, pieces: dict[str, list[str]] | None) -> I
             yield child.tail
     if name == "p" and own:
         yield from map("".join, own.values())
-
-
-# --- PDF -----------------------------------------------------------------------------------------
 
 
 def _check_pdf(scan: _Scan, path: Path, file: str) -> bool:

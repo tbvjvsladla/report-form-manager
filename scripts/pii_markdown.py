@@ -84,9 +84,6 @@ class Change:
     item: pii_policy.Item | None = None
 
 
-# --- What Pandoc reads ---------------------------------------------------------------------------
-
-
 class _Document:
     """What Pandoc reads in Markdown.
 
@@ -227,8 +224,6 @@ def _raw(content: Sequence[str]) -> Unit:
     return Unit("html" if content[0].startswith("html") else "tex", content[1])
 
 
-# --- Guesses -------------------------------------------------------------------------------------
-
 # What can stand between two characters of a text that Pandoc shows side by side.
 _SIGN = re.compile(
     r"""<!--.*?--> | <(?=[^<>\s]*[:@][^<>\s]*>) | </?[A-Za-z][^<>]*> | >
@@ -318,9 +313,6 @@ def _guesses(source: str, text: str) -> Iterator[_Guess]:
                 if found := way.match(source, position):
                     rest = [(found.end(), found.end())] * (len(token) - 1)
                     waiting.append((found.end(), (*chunks, found.span(), *rest)))
-
-
-# --- The page ------------------------------------------------------------------------------------
 
 
 class Page:
@@ -443,8 +435,6 @@ class Page:
     def is_unseen(self, place: _Span) -> bool:
         """Returns whether no text of the document comes from a place, for example an unused link definition."""
         return self._landings.get(self._marks_in(place)) == (set(), set())
-
-    # --- Writing ------------------------------------------------------------------------------------
 
     def changed(
         self, changes: Iterable[Change], unseen: Mapping[_Edit, pii_policy.Item]
@@ -652,8 +642,6 @@ def edited(text: str, edits: Iterable[_Edit]) -> str:
         position = end
     return "".join([*pieces, text[position:]])
 
-
-# --- Writing a text in the syntax of its place ---------------------------------------------------
 
 PUNCTUATION = re.compile(r"[!-/:-@\[-`{-~]")
 

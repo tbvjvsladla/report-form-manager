@@ -235,9 +235,6 @@ class _Reader:
         return pii_text.without_entities(pii_text.Reading("".join(texts), starts, ends, phrases_only=True))
 
 
-# --- Which words belong together -----------------------------------------------------------------
-
-
 def _blocks(runs: Sequence[_Run]) -> Iterator[list[list[_Run]]]:
     """Yields the blocks of text: lines below each other, each of runs beside each other."""
     for angle in sorted({run.angle for run in runs}):
@@ -297,9 +294,6 @@ def _below(lines: Sequence[Sequence[_Run]], line: Sequence[_Run]) -> int | None:
 
 def _is_like(run: _Run, other: _Run) -> bool:
     return 0.7 < other.size / run.size < 1.4
-
-
-# --- Numbers in SVG ------------------------------------------------------------------------------
 
 
 def _length(text: str | None, default: float, em: float) -> float:

@@ -136,9 +136,6 @@ class Embedded:
     end: int
 
 
-# --- Searching -----------------------------------------------------------------------------------
-
-
 def find_places(policy: pii_policy.Policy, readings: Iterable[Reading]) -> list[Place]:
     """Finds every item in the readings of one source, also where it runs over two blocks.
 
@@ -278,8 +275,6 @@ def _normalized(reading: Reading) -> Reading:
     return reading.edited((*match.span(), new) for match, new in composed if new != match.group())
 
 
-# --- Reading data, code and Markdown -------------------------------------------------------------
-
 # Pandoc makes the first ones of the second ones.
 TYPED = {"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2026": "...", "\u2013": "--", "\u2014": "---"}
 _TYPED = re.compile(f"[{''.join(TYPED)}]")
@@ -324,8 +319,6 @@ def _unescaped(match: re.Match[str]) -> str:
     code, char = match.groups()
     return chr(int(code, 16)) if code else _ESCAPED.get(char, char)
 
-
-# --- Reading HTML and SVG ------------------------------------------------------------------------
 
 # The limits keep the search fast in code, where "a<b" starts no tag. A longer tag is read as shown text.
 _ATTRIBUTES = r"""(?:[^<>"']|"[^"]{0,20000}"|'[^']{0,20000}'){0,2000}"""
@@ -444,8 +437,6 @@ def without_entities(text: Reading) -> Reading:
     """Reads "&amp;" and the like as the characters that they stand for."""
     return text.edited((*match.span(), html.unescape(match.group())) for match in _ENTITY.finditer(text.text))
 
-
-# --- What a text holds that is no text -----------------------------------------------------------
 
 _DATA_ADDRESS = re.compile(
     r"""(?<!\w)data:(?P<type>[\w.+-]+/[\w.+-]+)(?:;[\w.+-]+=[^;,"'\s]*)*(?P<base64>;base64)?,""", re.IGNORECASE
