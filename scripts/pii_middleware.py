@@ -46,6 +46,10 @@ DEFAULT_FORBIDDEN_EXTERNAL_FILES: tuple[str, ...] = (
     "rfm/sources.json",
     "rfm/form-spec.json",
     "build.json",
+    "report.docx-source.html",
+)
+_INTERNAL_RENDER_INTERMEDIATES: frozenset[str] = frozenset(
+    {"report.docx-source.html", "slides.pptx-source.html"}
 )
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
@@ -714,11 +718,14 @@ def scan_artifact_path(
             for rel in policy.forbidden_external_files:
                 if (target / rel).exists():
                     forbidden_present.append(rel)
-        # Scan release artifacts at the folder root (report.html, report.pdf, report.docx, *.md).
+        # Scan release artifacts at the folder root; skip kami-ko's internal Pandoc HTML
+        # intermediate during package publish-check (while strict_external forbids its presence).
         files = sorted(
             p
             for p in target.iterdir()
-            if p.is_file() and p.suffix.lower() in {".md", ".html", ".htm", ".pdf", ".docx"}
+            if p.is_file()
+            and p.suffix.lower() in {".md", ".html", ".htm", ".pdf", ".docx"}
+            and p.name not in _INTERNAL_RENDER_INTERMEDIATES
         )
 
     for file_path in files:
