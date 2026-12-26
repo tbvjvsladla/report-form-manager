@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pii_middleware
+
 
 _GATED_DELIVER_WARN_CHECKS = ("visuals_coverage", "table_svg_coverage")
 # These forms consist of tables, so they need no pictures.
@@ -58,6 +60,7 @@ def evaluate_publish_gate(
     user_approved: bool,
     culture_active: bool = True,
     allow_deliver_warn_reason: str | None = None,
+    pii_policy_path: Path | None = None,
 ) -> dict[str, Any]:
     reasons: list[str] = []
 
@@ -71,11 +74,13 @@ def evaluate_publish_gate(
                 "deliver_ready": False,
                 "deliver_warnings_resolved": False,
                 "zero_unresolved_aborts": False,
+                "pii_clean": False if pii_policy_path else "not_applicable",
                 "user_approved": bool(user_approved),
             },
             "deliver_warnings": [],
             "deliver_warnings_not_applicable": [],
             "unresolved_aborts": [],
+            "pii_scan": None,
         }
 
     build = json.loads(build_json_path.read_text(encoding="utf-8"))
@@ -137,6 +142,24 @@ def evaluate_publish_gate(
             if not zero_aborts:
                 reasons.append(f"Unresolved polish/terminology ABORT items remain: {len(unresolved_aborts)}")
 
+    pii_scan_result: dict[str, Any] | None = None
+    pii_clean_val: bool | str = "not_applicable"
+    pii_ok = True
+    if culture_active and pii_policy_path is not None and pii_policy_path.is_file():
+        policy = pii_middleware.load_policy(pii_policy_path)
+        doc_classification: str | None = None
+        form_path = build_json_path.parent / "rfm/form.json"
+        if form_path.is_file():
+            doc_classification = json.loads(form_path.read_text(encoding="utf-8")).get("classification")
+        if policy.applies_to_classification(doc_classification):
+            pii_scan_result = pii_middleware.scan_artifact_path(build_json_path.parent, policy, strict_external=False)
+            pii_ok = bool(pii_scan_result["clean"])
+            pii_clean_val = pii_ok
+            if not pii_ok:
+                reasons.append(
+                    f"PII policy violation in rendered artifacts: {pii_scan_result['finding_count']} finding(s)"
+                )
+
     if not user_approved:
         reasons.append("Explicit user review/approval not granted")
 
@@ -145,6 +168,7 @@ def evaluate_publish_gate(
         and deliver_ready
         and deliver_warnings_ok
         and zero_aborts
+        and pii_ok
         and bool(user_approved)
     )
     result: dict[str, Any] = {
@@ -156,11 +180,13 @@ def evaluate_publish_gate(
             "deliver_ready": deliver_ready,
             "deliver_warnings_resolved": deliver_warnings_ok,
             "zero_unresolved_aborts": zero_aborts,
+            "pii_clean": pii_clean_val,
             "user_approved": bool(user_approved),
         },
         "deliver_warnings": deliver_warnings,
         "deliver_warnings_not_applicable": [item for item in found_warnings if item["check"] in not_applicable],
         "unresolved_aborts": unresolved_aborts,
+        "pii_scan": pii_scan_result,
     }
     if override_reason:
         result["deliver_warn_override_reason"] = override_reason

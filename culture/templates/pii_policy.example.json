@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "enabled": false,
+  "title": "예시 PII 보호 정책 (기본 비활성)",
+  "description": "필요한 Culture에서만 enabled: true로 켜고 실제 차단/비식별 대상을 등록한다.",
+  "global_allowlist": [
+    {
+      "value": "/tmp/claude-1000/",
+      "reason": "기술 설명용 일반 Linux 임시 디렉터리 예시"
+    }
+  ],
+  "forbidden_external_files": [
+    "rfm/original.md",
+    "rfm/sources.json",
+    "rfm/form-spec.json",
+    "build.json"
+  ],
+  "rules": [
+    {
+      "id": "PII-PATH-01",
+      "pii_type": "local_path",
+      "name": "로컬 홈 절대경로",
+      "builtin": "local_path_unix",
+      "strategy": "block",
+      "fix": "로컬 절대경로를 삭제하거나 <WORKSPACE>/... 형태로 일반화한다.",
+      "must_hit": ["설정 경로는 `/home/alice/work/app`에 있다."],
+      "must_pass": ["설정 경로는 `<WORKSPACE>/app`에 있다.", "일반 경로 `/tmp/claude-1000/`를 사용한다."]
+    },
+    {
+      "id": "PII-EMAIL-01",
+      "pii_type": "email",
+      "name": "이메일 주소",
+      "builtin": "email",
+      "strategy": "block",
+      "fix": "개인 이메일 주소를 삭제하거나 공식 공개 연락처로 대체한다.",
+      "must_hit": ["문의는 user@example-corp.co.kr 로 보낸다."],
+      "must_pass": ["문의는 공식 이슈 트래커로 접수한다."]
+    }
+  ]
+}

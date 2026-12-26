@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PIIPolicy",
+  "description": "Culture-scoped PII detection and handling policy inspired by LangChain PIIMiddleware (stdlib-only, Fail-Closed across Markdown and rendered artifacts).",
+  "type": "object",
+  "required": ["schema_version", "enabled", "rules"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "enabled": {"type": "boolean"},
+    "title": {"type": "string"},
+    "description": {"type": "string"},
+    "apply_to_classifications": {
+      "type": "array",
+      "description": "Optional subset of classifications (internal/confidential/external). Empty or omitted applies to all.",
+      "items": {"type": "string", "enum": ["internal", "confidential", "external"]}
+    },
+    "global_allowlist": {
+      "type": "array",
+      "description": "Reviewed exact-value exceptions allowed across rules (matched case-insensitively).",
+      "items": {
+        "type": "object",
+        "required": ["value", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "value": {"type": "string", "minLength": 1},
+          "reason": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "forbidden_external_files": {
+      "type": "array",
+      "description": "Relative filenames/patterns that must not exist in an external distribution folder.",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "pii_type", "name", "strategy", "must_hit", "must_pass"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "pii_type": {"type": "string", "minLength": 1},
+          "name": {"type": "string", "minLength": 1},
+          "builtin": {
+            "type": "string",
+            "enum": [
+              "email",
+              "credit_card",
+              "ip",
+              "mac_address",
+              "url",
+              "local_path_unix",
+              "local_path_windows",
+              "kr_phone",
+              "kr_rrn"
+            ]
+          },
+          "pattern": {"type": "string", "minLength": 1},
+          "case_insensitive": {"type": "boolean"},
+          "strategy": {
+            "type": "string",
+            "enum": ["block", "redact", "mask", "hash"]
+          },
+          "placeholder": {"type": "string"},
+          "surfaces": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "frontmatter",
+                "prose",
+                "code_fenced",
+                "code_inline",
+                "table",
+                "link",
+                "html",
+                "pdf",
+                "docx_body",
+                "docx_meta"
+              ]
+            }
+          },
+          "allowlist": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1}
+          },
+          "fix": {"type": "string"},
+          "must_hit": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string", "minLength": 1}
+          },
+          "must_pass": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string"}
+          }
+        }
+      }
+    }
+  }
+}

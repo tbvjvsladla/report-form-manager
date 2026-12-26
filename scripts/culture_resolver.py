@@ -13,6 +13,7 @@ _TEMPLATE_MAP = {
     "publish_policy.example.json": "publish_policy.json",
     "report_guidelines.example.md": "report_guidelines.md",
     "company_polish_rules.example.json": "company_polish_rules.json",
+    "pii_policy.example.json": "pii_policy.json",
     "report_form.example.json": "forms/report/form.json",
 }
 
@@ -34,6 +35,7 @@ def list_cultures(rfm_root: Path) -> list[dict[str, Any]]:
                 "has_publish_policy": (child / "publish_policy.json").is_file(),
                 "has_report_guidelines": (child / "report_guidelines.md").is_file(),
                 "has_company_polish_rules": (child / "company_polish_rules.json").is_file(),
+                "has_pii_policy": (child / "pii_policy.json").is_file(),
             }
         )
     return entries
@@ -94,6 +96,7 @@ def resolve_culture(
             "policy_path": None,
             "guidelines_path": None,
             "polish_rules_path": None,
+            "pii_policy_path": None,
             "scaffolded": False,
             "warning": None,
             "existing_companies": [item["slug"] for item in list_cultures(rfm_root)],
@@ -123,6 +126,7 @@ def resolve_culture(
     pol_p = target_dir / "publish_policy.json"
     guide_p = target_dir / "report_guidelines.md"
     rules_p = target_dir / "company_polish_rules.json"
+    pii_p = target_dir / "pii_policy.json"
     return {
         "mode": "active",
         "company": clean_slug,
@@ -132,6 +136,7 @@ def resolve_culture(
         "policy_path": str(pol_p.resolve()) if pol_p.is_file() else None,
         "guidelines_path": str(guide_p.resolve()) if guide_p.is_file() else None,
         "polish_rules_path": str(rules_p.resolve()) if rules_p.is_file() else None,
+        "pii_policy_path": str(pii_p.resolve()) if pii_p.is_file() else None,
         "scaffolded": scaffolded,
         "warning": warning,
         "existing_companies": existing_companies,

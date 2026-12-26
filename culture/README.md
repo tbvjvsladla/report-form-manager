@@ -2,7 +2,7 @@
 
 이 디렉터리는 프로젝트·기업별 Culture Layer의 **공통 뼈대(스키마·중립 템플릿)**만 Git으로 추적·배포한다.
 
-- `schema/`: `brand_profile`, `form`, `domain_lexicon`, `publish_policy`, `company_polish_rules` JSON 스키마.
+- `schema/`: `brand_profile`, `form`, `domain_lexicon`, `publish_policy`, `company_polish_rules`, `pii_policy` JSON 스키마.
 - `templates/`: 중립 예시 템플릿(실제 기업 사명·로고·사내 용어 데이터 미포함).
 - `local/`: 실제 기업별 비공개 콘텐츠 배치 공간(`.gitignore`로 Git 추적 및 외부 반출에서 완전 제외, `.gitkeep`만 추적).
 
@@ -12,7 +12,7 @@
 ```text
 culture/local/<company_slug>/
 ├─ brand_profile.json  domain_lexicon.json  company_polish_rules.json
-├─ publish_policy.json  report_guidelines.md
+├─ pii_policy.json     publish_policy.json  report_guidelines.md
 ├─ assets/  styles/    회사 공통 로고와 표지 CSS(L1). 모든 양식이 물려받는다
 └─ forms/<양식>/       form.json과 그 양식에만 필요한 파일
 ```
@@ -45,6 +45,15 @@ culture/local/<company_slug>/
 - 꼭 남겨야 하는 문장은 `allow`에 `text`와 `reason`으로 적는다.
 - 규칙을 고친 뒤 `python3 -B scripts/company_polish.py <규칙 파일>`로 예문을 확인한다(`COMPANY_POLISH OK`).
 - 파일이 없으면 회사 윤문 규칙 없이 동작한다.
+
+## Culture PII 보호 정책 (`pii_policy.json`)
+`company_polish_rules.json`은 산문 윤문 규칙이라 코드블록·인라인 코드·표·일반 frontmatter를 건너뛴다. 외부 배포용 보고서에서 민감정보·로컬 경로·비공개 프로젝트명·회사명을 누수 없이 차단하려면 `pii_policy.json`(`enabled: true`)을 사용한다.
+
+- LangChain `PIIMiddleware` 패턴(내장 감지기 + 커스텀 정규식, 전략 `block`·`redact`·`mask`·`hash`, 정확한 값 기반 `allowlist`, 결정론적 스팬 중첩 해소)을 Python 표준 라이브러리만으로 구현했다.
+- `prepare`는 전 영역 탐지 결과를 `polish_brief.md`에 싣고, `polish`는 본문·frontmatter·펜스/인라인 코드·표·링크에 남은 위반을 `unresolved_aborts`로 차단하며, `publish-check`는 최종 `report.html`·`report.pdf`·`report.docx`(본문·`docProps` 메타데이터)까지 Fail-Closed로 재검사한다.
+- 외부 배포 폴더 검수 시 `rfm.py pii-scan <배포폴더> --strict-external`로 본문 PII와 함께 내부 파일(`rfm/original.md`, `rfm/sources.json`, `build.json` 등) 잔존 여부를 함께 점검한다.
+- 규칙을 고친 뒤 `python3 -B scripts/pii_middleware.py <pii_policy.json>` 또는 `rfm.py pii-scan --selftest`로 `must_hit`/`must_pass` 예문을 확인한다(`PII_POLICY OK`).
+- 파일이 없거나 `enabled: false`이면 PII 게이트 없이 기존과 동일하게 동작한다.
 
 ## 새 프로젝트 적용 절차
 1. `python3 -B scripts/rfm.py culture init <company_slug>`로 회사 폴더를 만든다.

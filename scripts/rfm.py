@@ -17,6 +17,7 @@ from config_loader import load_config
 from culture_resolver import init_culture, list_cultures, resolve_culture
 from domain_lexicon import add_or_update_entry, load_lexicon
 from form_overlay import CLASSIFICATIONS, build_form_spec
+import pii_middleware
 from polish_engine import polish_markdown, prepare_polish_bundle
 from publish_gate import evaluate_publish_gate, refuse_retired_policy
 
@@ -257,6 +258,7 @@ def cmd_form_spec(args: argparse.Namespace) -> int:
 
 def cmd_publish_check(args: argparse.Namespace) -> int:
     try:
+        pii_policy_path: Path | None = None
         if args.culture_off:
             culture_active = False
         else:
@@ -265,18 +267,58 @@ def cmd_publish_check(args: argparse.Namespace) -> int:
             culture_active = args.culture_active or c_info["mode"] == "active"
             if c_info["policy_path"]:
                 refuse_retired_policy(Path(c_info["policy_path"]))
+            if c_info.get("pii_policy_path"):
+                pii_policy_path = Path(c_info["pii_policy_path"])
         verdict = evaluate_publish_gate(
             Path(args.build_json),
             Path(args.polish_report) if args.polish_report else None,
             user_approved=bool(args.user_approved),
             culture_active=culture_active,
             allow_deliver_warn_reason=args.allow_deliver_warn_reason,
+            pii_policy_path=pii_policy_path,
         )
     except Exception as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
     print(json.dumps(verdict, ensure_ascii=False, indent=2))
     return 0 if verdict["allowed"] else 2
+
+
+def cmd_pii_scan(args: argparse.Namespace) -> int:
+    try:
+        if args.policy:
+            policy_path = Path(args.policy)
+        else:
+            cfg = load_config(**_cfg_kwargs(args))
+            c_info = resolve_culture(cfg["active_culture"], _RFM_ROOT, auto_scaffold=False)
+            if c_info["mode"] != "active" or not c_info.get("pii_policy_path"):
+                print(
+                    json.dumps(
+                        {"enabled": False, "clean": True, "reason": "No active culture pii_policy.json"},
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+                return 0
+            policy_path = Path(c_info["pii_policy_path"])
+        policy = pii_middleware.load_policy(policy_path)
+        if args.selftest:
+            failures = pii_middleware.selftest(policy)
+            out = {"selftest_ok": not failures, "rules": len(policy.rules), "failures": failures}
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return 0 if not failures else 2
+        if not args.target:
+            raise ValueError("Provide a file or folder target, or pass --selftest")
+        result = pii_middleware.scan_artifact_path(
+            Path(args.target),
+            policy,
+            strict_external=bool(args.strict_external),
+        )
+    except Exception as exc:
+        print(json.dumps({"error": str(exc), "fail_closed": True}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result["clean"] else 2
 
 
 def cmd_export_check(args: argparse.Namespace) -> int:
@@ -444,6 +486,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_config_args(p_pub)
     p_pub.set_defaults(func=cmd_publish_check)
+
+    p_pii = sub.add_parser("pii-scan", help="Scan Markdown or rendered HTML/PDF/DOCX artifacts against Culture PII policy")
+    p_pii.add_argument("target", nargs="?", default=None, help="File (.md/.html/.pdf/.docx) or folder to scan")
+    p_pii.add_argument("--policy", default=None, help="Explicit path to pii_policy.json")
+    p_pii.add_argument("--strict-external", action="store_true", help="Also fail if internal rfm/ or build.json files exist in folder")
+    p_pii.add_argument("--selftest", action="store_true", help="Run must_hit/must_pass self-test on the PII policy")
+    _add_common_config_args(p_pii)
+    p_pii.set_defaults(func=cmd_pii_scan)
 
     return parser
 

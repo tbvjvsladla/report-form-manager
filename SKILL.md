@@ -3,7 +3,7 @@ name: report-form-manager
 description: "독립 보고서 양식·윤문 관리 스킬. 2계층 설정(user_config/backend_config)과 멀티 회사 Culture Layer(active_culture)를 지원하며, (1) im-not-ai 기반 호스트 LLM 윤문 오케스트레이션(prepare -> LLM -> polish)·국소 복원·5축/수치 보존 게이트, (2) 프로젝트별 도메인 기술용어 교정 학습·불확실 용어 검토 플래그, (3) 회사 양식(간섭 계층 L1~L4)과 문서분류를 합성한 --form-spec, 회차 렌더(build)·확정(finalize)과 Fail-Closed 발행 게이트를 제공한다."
 license: MIT
 metadata:
-  version: "0.4.0"
+  version: "0.5.0"
   runtime: "Python 3.10+ stdlib only (zero external Python dependencies); build, finalize and export-check also run kami-ko, poppler-utils, LibreOffice and Microsoft Office"
   lineage: "2-tier config + multi-culture skeleton + host LLM orchestration over MIT-licensed im-not-ai core"
 ---
@@ -41,6 +41,7 @@ metadata:
    python3 -B scripts/rfm.py polish --input source.md --candidate-md candidate.md --output polished.md --report polish_report.json --diff polish.diff
    ```
    - 회사 윤문 규칙(`culture/local/<slug>/company_polish_rules.json`)에 걸린 문장은 삭제·수정을 허용하고, 남으면 `unresolved_aborts`로 올려 발행을 막는다(설명 `culture/README.md`).
+   - Culture PII 미들웨어(`culture/local/<slug>/pii_policy.json`, `enabled: true`일 때 활성): LangChain `PIIMiddleware` 패턴을 stdlib 전용으로 이식해 **본문·YAML frontmatter·펜스 코드블록·인라인 코드·표·링크** 전 영역을 검사한다. 남은 위반은 `unresolved_aborts`로 Fail-Closed 차단하고, `publish-check`에서 최종 **HTML·PDF·DOCX(본문·메타데이터)**까지 재검사한다.
    - 도메인 용어 사전(`confirmed` 자동 적용 / `uncertain` 원문 유지+플래그) → `im-not-ai` 국소 복원 3종 → 수치 보존·과변화(`max_change_rate_warn`/`abort`) 문단 롤백 → 5축 `verify_gates` 검증 → 구조 블록 바이트 복원.
 
 ## 양식과 문서분류 고르기
@@ -111,6 +112,7 @@ python3 -B scripts/rfm.py lexicon add --source "원문" --target "교정" --conf
 python3 -B scripts/rfm.py forms list                              # 회사의 양식 목록 (forms show <양식>은 하나만)
 python3 -B scripts/rfm.py form-spec --form report --classification internal --set subtitle="부제" --output form-spec.json
 python3 -B scripts/rfm.py export-check <회차> [--final]            # 내보내기 검사
+python3 -B scripts/rfm.py pii-scan <파일또는폴더> [--strict-external]  # Culture PII 전영역 검사 (--selftest 지원)
 # --form을 빼면 report, --classification을 빼면 internal이다. active_culture가 OFF면 안내만 반환하고, 활성이면 Fail-Closed다.
 python3 -B scripts/rfm.py publish-check --build-json <패키지>/build.json --polish-report <패키지>/rfm/polish_report.json --user-approved
 # kami-ko deliver 품질 경고(visuals_coverage / table_svg_coverage)는 기본 Fail-Closed 차단하며, 예외 승인 시에만 --allow-deliver-warn-reason "<사유>"를 전달한다.
