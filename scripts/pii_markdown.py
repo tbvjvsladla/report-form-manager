@@ -14,6 +14,7 @@ import html.entities
 import html.parser
 import itertools
 import json
+import os
 import re
 import subprocess
 import urllib.parse
@@ -114,7 +115,8 @@ class _Document:
             ValueError: Pandoc refuses it, for example for its front matter.
         """
         self._marks = marks
-        command = [pandoc, "-f", _FORMAT, "-t", "json"]
+        # A mark inside "Ltd." would end the abbreviation, after which Pandoc writes another kind of space.
+        command = [pandoc, "-f", _FORMAT, "-t", "json", "--abbreviations", os.devnull]
         done = subprocess.run(command, input=source.encode(), capture_output=True, check=False)
         if done.returncode != 0:
             raise ValueError(f"Pandoc cannot read the Markdown: {done.stderr.decode(errors='replace').strip()}")

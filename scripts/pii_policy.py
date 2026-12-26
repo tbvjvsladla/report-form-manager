@@ -95,16 +95,22 @@ _PARTICLE = (
     r"(?<=[A-Za-z0-9/_-])(?:은|는|이|가|을|를|의|와|과|도|만|에|에서|에는|에도|에서는|에서도|으?로|으?로는|으?로부터"
     r"|까지|부터|마다|보다|처럼|에게|이나|이며|이고|이다|다|입니다|이라|이라고|이라는|인|인데|이었다|였다)"
 )
-_URL = re.compile(rf"""https?://[^\s<>)"'`\]|]+?(?=(?:{_PARTICLE})?[.,;:!?]*(?:[\s<>)"'`\]|]|\Z))""")
+# Pandoc makes round quotes of the straight ones that end a path or an address.
+_QUOTES = "\"'“”‘’«»「」『』〈〉《》"
+_URL = re.compile(rf"https?://[^\s<>)`\]|{_QUOTES}]+?(?=(?:{_PARTICLE})?[.,;:!?]*(?:[\s<>)`\]|{_QUOTES}]|\Z))")
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
 _IPV6 = re.compile(r"(?<![A-Za-z0-9:.])(?=[A-Fa-f0-9]*:[A-Fa-f0-9]*:)[A-Fa-f0-9:]{3,39}(?![A-Za-z0-9:])")
 _MAC = re.compile(r"(?<![A-Fa-f0-9:-])(?:[A-Fa-f0-9]{2}[:-]){5}[A-Fa-f0-9]{2}(?![:-]?[A-Fa-f0-9])")
 _LOCAL_PATH = re.compile(
     r"""(?:(?<![A-Za-z])[A-Za-z]:|/mnt/[A-Za-z])?
         (?:/(?:home|Users)/|\\{1,2}(?i:users|home)\\{1,2})
-        [^\s`"'<>()\[\]{},;:|]+?(?<!\.)(?=(?:"""
+        [^\s`<>()\[\]{},;:|"""
+    + _QUOTES
+    + r"""]+?(?<!\.)(?=(?:"""
     + _PARTICLE
-    + r""")?\.*(?:[\s`"'<>()\[\]{},;:|]|\Z))""",
+    + r""")?\.*(?:[\s`<>()\[\]{},;:|"""
+    + _QUOTES
+    + r"""]|\Z))""",
     re.VERBOSE,
 )
 _SECRET_KEYWORD = r"(?:pass(?:word|wd|phrase)|pwd|secret(?:[_-]?(?:access[_-]?)?key)?|token|(?:api|access|private)[_-]?key)"
