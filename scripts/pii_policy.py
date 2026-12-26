@@ -87,7 +87,8 @@ class Policy:
 _EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9])")
 _KR_PHONE = re.compile(r"(?:(?<!\d)0|\+82[ .-]?0?)1[016789][ .-]?\d{3,4}[ .-]?\d{4}(?!\d)")
 _KR_RRN = re.compile(r"(?<!\d)\d{6}-[1-4]\d{6}(?!\d)")
-_CARD = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)")
+# The digits after a decimal point, as in the sizes of a drawing, are no card number.
+_CARD = re.compile(r"(?<!\d)(?<!\d\.)\d(?:[ -]?\d){12,18}(?!\d)(?!\.\d)")
 _URL = re.compile(r"https?://[^\s<>)\"'`\]|]+(?<![.,;:!?])")
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
 _IPV6 = re.compile(r"(?<![A-Za-z0-9:.])(?=[A-Fa-f0-9]*:[A-Fa-f0-9]*:)[A-Fa-f0-9:]{3,39}(?![A-Za-z0-9:])")
@@ -194,7 +195,7 @@ def find(policy: Policy, text: str) -> list[Hit]:
     Returns:
         The hits in text order, without those inside an `allow` phrase.
     """
-    allowed = list(_phrase_finder([entry["value"] for entry in policy.allow])(text))
+    allowed = allowed_spans(policy, text)
     hits: list[Hit] = []
     for item in (*policy.items, *policy.unregistered_formats):
         spans = [
@@ -204,6 +205,11 @@ def find(policy: Policy, text: str) -> list[Hit]:
         ]
         hits += [Hit(item, start, end) for start, end in _merged(spans)]
     return sorted(hits, key=lambda hit: (hit.start, hit.end))
+
+
+def allowed_spans(policy: Policy, text: str) -> list[_Span]:
+    """Returns where the `allow` phrases stand in plain text that is in Unicode NFC."""
+    return list(_phrase_finder([entry["value"] for entry in policy.allow])(text))
 
 
 def _phrase_finder(phrases: Sequence[str]) -> _Finder:

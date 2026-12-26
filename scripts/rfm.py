@@ -19,6 +19,7 @@ from domain_lexicon import add_or_update_entry, load_lexicon
 from form_overlay import CLASSIFICATIONS, build_form_spec
 import pii_middleware
 import pii_policy
+import pii_scan
 from polish_engine import polish_markdown, prepare_polish_bundle
 from publish_gate import evaluate_publish_gate, refuse_retired_policy
 
@@ -295,6 +296,8 @@ def cmd_pii(args: argparse.Namespace) -> int:
             result = pii_policy.add_item(path, _pii_changes(args))
         elif args.pii_cmd == "remove":
             result = pii_policy.remove_item(path, args.id)
+        elif args.pii_cmd == "check":
+            result = _pii_check(args, path)
         else:
             result = {"culture": company_dir.name, **pii_policy.show(path)}
     except (OSError, ValueError) as exc:
@@ -302,6 +305,17 @@ def cmd_pii(args: argparse.Namespace) -> int:
         return 2
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
+
+
+def _pii_check(args: argparse.Namespace, policy_path: Path) -> dict:
+    """Return the report of 'pii check'; an internal document allows everything, so its matrix is not read."""
+    if args.classification == "internal":
+        policy = None
+        result = {"not_replaced": [], "warnings": [], "inspected": 0, "not_inspected": [], "result": "not_applied"}
+    else:
+        policy = {"path": str(policy_path.resolve()), "exists": policy_path.exists()}
+        result = pii_scan.check(Path(args.path), pii_policy.load_policy(policy_path), args.classification)
+    return {"classification": args.classification, "policy": policy, **result}
 
 
 def _pii_changes(args: argparse.Namespace) -> dict:
@@ -533,7 +547,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_m_add.add_argument("--reason", required=True)
     p_m_remove = matrix_sub.add_parser("remove", help="Remove an item")
     p_m_remove.add_argument("id")
-    for p_matrix_cmd in (p_m_show, p_m_add, p_m_remove):
+    p_m_check = matrix_sub.add_parser("check", help="Find the private items in a file or folder; changes nothing")
+    p_m_check.add_argument("path", help="File, or folder with everything below it")
+    p_m_check.add_argument("--classification", choices=CLASSIFICATIONS, required=True)
+    for p_matrix_cmd in (p_m_show, p_m_add, p_m_remove, p_m_check):
         _add_common_config_args(p_matrix_cmd)
         p_matrix_cmd.set_defaults(func=cmd_pii)
 

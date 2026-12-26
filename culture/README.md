@@ -64,9 +64,12 @@ python3 -B scripts/rfm.py pii show
 python3 -B scripts/rfm.py pii add --name "고객사 이름" --value "샘플상사" --value "Sample Corp" \
   --confidential warn --external block --replacement "[고객사]" --reason "계약상 비공개"
 python3 -B scripts/rfm.py pii remove <id>
+python3 -B scripts/rfm.py pii check <파일 또는 폴더> --classification external
 ```
 
 같은 이름으로 다시 `add`하면 준 값만 바뀐다. `--value`를 주면 구문 목록 전체를 바꾼다.
+
+`pii check`는 파일을 바꾸지 않고 검사만 한다. 걸린 값은 가리고 위치만 보인다. 그림 속 글자처럼 읽지 못한 것은 `not_inspected`에 나온다.
 
 ## 새 프로젝트 적용 절차
 1. `python3 -B scripts/rfm.py culture init <company_slug>`로 회사 폴더를 만든다.

@@ -1,0 +1,386 @@
+"""Find the items of a PII matrix in Markdown, HTML, SVG and other text, as a reader sees it.
+
+A name can be split by emphasis or tags, or written with entities, escapes, zero-width characters or
+decomposed Hangul. So a text is searched in several readings. Each character of a reading knows which part
+of the source it comes from; that turns a hit into a place in the source, and a place that several
+readings find is one place.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import dataclasses
+import html
+import re
+import unicodedata
+import urllib.parse
+from array import array
+from collections.abc import Iterable, Iterator, Sequence
+
+import pii_policy
+
+# Stands between texts that belong to different blocks, and where a picture is. No phrase holds it.
+BREAK = "\ufffc"
+
+_Edit = tuple[int, int, str]  # Start and end in the text of a reading, and what takes the place.
+
+
+@dataclasses.dataclass(frozen=True)
+class Reading:
+    """A way to read a source.
+
+    Attributes:
+        text: What is read.
+        starts: For each character of the text, where its part of the source starts.
+        ends: For each character of the text, where its part of the source ends.
+        phrases_only: Whether only registered phrases may be looked for, because the text joins what may
+            not belong together.
+    """
+
+    text: str
+    starts: Sequence[int]
+    ends: Sequence[int]
+    phrases_only: bool = False
+
+    @classmethod
+    def of(cls, source: str) -> Reading:
+        """Reads a source character by character."""
+        return cls(source, range(len(source)), range(1, len(source) + 1))
+
+    def edited(self, edits: Iterable[_Edit]) -> Reading:
+        """Returns a reading with some parts replaced; the edits are in text order and do not overlap."""
+        texts: list[str] = []
+        starts, ends = array("q"), array("q")
+        position = 0
+        for start, end, new in (*edits, (len(self.text), len(self.text), "")):
+            texts += [self.text[position:start], new]
+            starts.extend(self.starts[position:start])
+            ends.extend(self.ends[position:start])
+            if new:
+                starts.extend([self.starts[start]] * len(new))
+                ends.extend([self.ends[end - 1]] * len(new))
+            position = end
+        return dataclasses.replace(self, text="".join(texts), starts=starts, ends=ends)
+
+    def part(self, start: int, end: int) -> Reading:
+        """Returns the reading of text[start:end]."""
+        return dataclasses.replace(
+            self, text=self.text[start:end], starts=self.starts[start:end], ends=self.ends[start:end]
+        )
+
+    def source_span(self, start: int, end: int) -> tuple[int, int]:
+        """Returns the part of the source that text[start:end] comes from."""
+        return self.starts[start], self.ends[end - 1]
+
+
+@dataclasses.dataclass(frozen=True)
+class Place:
+    """A place of an item in a source: source[start:end], with the markup that splits it."""
+
+    item: pii_policy.Item
+    start: int
+    end: int
+
+
+@dataclasses.dataclass(frozen=True)
+class Embedded:
+    """A file inside a text, in a data address.
+
+    Attributes:
+        media_type: Such as "image/svg+xml".
+        data: The file; None when it is damaged.
+        start: Where the address starts in the source.
+    """
+
+    media_type: str
+    data: bytes | None
+    start: int
+
+
+# --- Searching -----------------------------------------------------------------------------------
+
+
+def find_places(policy: pii_policy.Policy, readings: Iterable[Reading]) -> list[Place]:
+    """Finds every item in the readings of one source.
+
+    Returns:
+        The places in source order. Places of one item never overlap each other, but those of two items may.
+    """
+    allowed: list[tuple[int, int]] = []
+    found: list[Place] = []
+    for reading in map(_normalized, _with_decoded_addresses(readings)):
+        # A phrase may run over a line break. A number or a pattern may not, or columns of
+        # numbers would become card numbers.
+        phrases = re.sub(r"\s", " ", reading.text)
+        lines = reading.text.replace(BREAK, "\n")
+        allowed += [reading.source_span(*span) for span in pii_policy.allowed_spans(policy, phrases)]
+        hits = [hit for hit in pii_policy.find(policy, phrases) if "values" in hit.item.fields]
+        if not reading.phrases_only:
+            hits += [hit for hit in pii_policy.find(policy, lines) if "values" not in hit.item.fields]
+        found += [Place(hit.item, *reading.source_span(hit.start, hit.end)) for hit in hits]
+
+    places: list[Place] = []
+    last: dict[str, int] = {}  # Item id to the index of its last place.
+    for place in sorted(found, key=lambda place: (place.start, place.end)):
+        if any(start <= place.start and place.end <= end for start, end in allowed):
+            continue
+        index = last.get(place.item.id)
+        if index is not None and place.start < places[index].end:
+            places[index] = dataclasses.replace(places[index], end=max(place.end, places[index].end))
+        else:
+            last[place.item.id] = len(places)
+            places.append(place)
+    return places
+
+
+def _with_decoded_addresses(readings: Iterable[Reading]) -> Iterator[Reading]:
+    for reading in readings:
+        yield reading
+        edits = list(_percent_edits(reading.text))
+        if edits:
+            yield reading.edited(edits)
+
+
+def _percent_edits(text: str) -> Iterator[_Edit]:
+    """Yields one edit for each character that is written as %XX, so that each keeps its own place."""
+    for match in re.finditer(r"(?:%[0-9A-Fa-f]{2})+", text):
+        try:
+            decoded = urllib.parse.unquote(match.group(), errors="strict")
+        except UnicodeDecodeError:
+            continue
+        start = match.start()
+        for char in decoded:
+            end = start + 3 * len(char.encode())
+            yield start, end, char
+            start = end
+
+
+def _normalized(reading: Reading) -> Reading:
+    """Drops invisible characters, makes one character of each gap and composes letters (NFC).
+
+    A gap becomes a line break when it holds one, a space when it is one space, and else a tab.
+    """
+    invisible = "".join(char for char in set(reading.text) if unicodedata.category(char) == "Cf")
+    if invisible:
+        reading = reading.edited(
+            (*match.span(), "") for match in re.finditer(f"[{re.escape(invisible)}]+", reading.text)
+        )
+    reading = reading.edited(
+        (*match.span(), _gap(match.group())) for match in re.finditer(r"\s{2,}|[^\S \n]", reading.text)
+    )
+    if unicodedata.is_normalized("NFC", reading.text):
+        return reading
+    marks = "".join(char for char in set(reading.text) if unicodedata.combining(char) or "\u1160" <= char <= "\u11ff")
+    letters = re.compile(f"[^{re.escape(marks)}][{re.escape(marks)}]*" if marks else ".", re.DOTALL)
+    composed = ((match, unicodedata.normalize("NFC", match.group())) for match in letters.finditer(reading.text))
+    return reading.edited((*match.span(), new) for match, new in composed if new != match.group())
+
+
+def _gap(spaces: str) -> str:
+    if spaces.splitlines() != [spaces]:
+        return "\n"
+    return " " if len(spaces) == 1 and unicodedata.category(spaces) == "Zs" else "\t"
+
+
+# --- Reading Markdown, data and code -------------------------------------------------------------
+
+_BLOCK_ENDS = re.compile(r"^#{1,6}[ \t][^\n]*(\n)|(\n[ \t\r]*\n)", re.MULTILINE)
+_ESCAPES = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|([\"\\/bfnrt]))")
+_ESCAPED = {"b": " ", "f": "\n", "n": "\n", "r": "\n", "t": "\t"}
+_QUOTE_MARKS = re.compile(r"^[ \t]*>[> \t]*", re.MULTILINE)
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)[^\ufffc]*?(?<!`)(\1)(?!`)")
+_LINK = re.compile(
+    r"(!?\[)(?:[^\[\]\ufffc]|\[[^\[\]\ufffc]*\])*"
+    r"(\](?:\((?:[^()\ufffc]|\([^()\ufffc]*\))*\)|\[[^\[\]\ufffc]*\]|\{[^{}\ufffc]*\}))"
+)
+_EMPHASIS = re.compile(r"\\([!-/:-@\[-`{-~])|\*+|_+|~+|\ufffc")
+
+
+def text_readings(text: Reading) -> Iterator[Reading]:
+    """Yields the readings of Markdown, data or code: as it is written, and as a reader sees it."""
+    text = text.edited(
+        (*match.span(match.lastindex or 0), BREAK) for match in _BLOCK_ENDS.finditer(text.text)
+    )
+    variants = [text]
+    if _ESCAPES.search(text.text):
+        variants.append(text.edited((*match.span(), _unescaped(match)) for match in _ESCAPES.finditer(text.text)))
+    for variant in variants:
+        yield variant
+        yield from markup_readings(variant, markdown=True)
+
+
+def _unescaped(match: re.Match[str]) -> str:
+    code, char = match.groups()
+    return chr(int(code, 16)) if code else _ESCAPED.get(char, char)
+
+
+def _without_markdown(text: Reading) -> Reading:
+    """Takes away the signs of Markdown that a reader does not see."""
+    text = text.edited((*match.span(), "") for match in _QUOTE_MARKS.finditer(text.text))
+    text = text.edited(
+        edit for match in _CODE_SPAN.finditer(text.text) for edit in ((*match.span(1), ""), (*match.span(2), ""))
+    )
+    # The alternative text of a picture is not part of the sentence around it.
+    text = text.edited(
+        (*match.span(group), BREAK if match.group(1) == "![" else "")
+        for match in _LINK.finditer(text.text)
+        for group in (1, 2)
+    )
+    return text.edited(_emphasis_edits(text.text))
+
+
+def _emphasis_edits(text: str) -> list[_Edit]:
+    """Removes the pairs of emphasis signs of each block, and the backslash of escaped signs."""
+    edits: list[_Edit] = []
+    openers: dict[str, list[tuple[int, int]]] = {}
+    for match in _EMPHASIS.finditer(text):
+        start, end = match.span()
+        if match.group(1):
+            edits.append((start, end, match.group(1)))
+            continue
+        if match.group() == BREAK:
+            openers = {}
+            continue
+        before, after = text[start - 1 : start] or " ", text[end : end + 1] or " "
+        in_word = match.group()[0] == "_"  # An underline inside a word is no emphasis.
+        waiting = openers.setdefault(match.group()[0], [])
+        if waiting and not before.isspace() and not (in_word and after.isalnum()):
+            edits += [(*waiting.pop(), ""), (start, end, "")]
+        elif not after.isspace() and not (in_word and before.isalnum()):
+            waiting.append((start, end))
+    return sorted(edits)
+
+
+# --- Reading HTML and SVG ------------------------------------------------------------------------
+
+# The limits keep the search fast in code, where "a<b" starts no tag. A longer tag is read as shown text.
+_ATTRIBUTES = r"""(?:[^<>"']|"[^"]{0,20000}"|'[^']{0,20000}'){0,2000}"""
+# A comment or script without an end is read as shown text, so that hidden parts never nest deeper than twice.
+_MARKUP = re.compile(
+    rf"""<!--(?P<comment>.*?)-->
+    |<!\[CDATA\[(?P<cdata>.*?)(?:\]\]>|\Z)
+    |<(?P<holder>script|style)\b{_ATTRIBUTES}(?<!/)>(?P<code>.*?)(?=</(?P=holder))
+    |</?(?P<tag>[A-Za-z][^\s/>]*)(?P<attributes>{_ATTRIBUTES}|[^<>]*)>
+    |<!--
+    |<[?!][^>]*>""",
+    re.VERBOSE | re.DOTALL | re.IGNORECASE,
+)
+# Every other element is part of the line it stands in.
+_BLOCKS = frozenset(
+    "address article aside audio blockquote body button canvas caption center col colgroup dd desc details dialog"
+    " dir div dl dt embed fieldset figcaption figure footer foreignobject form g h1 h2 h3 h4 h5 h6 head header hr"
+    " html iframe image img input legend li link main map menu meta nav noscript object ol optgroup option p"
+    " picture pre script section select source style summary svg table tbody td template text textarea tfoot th"
+    " thead title tr ul video".split()
+)
+_ENTITY = re.compile(r"&(?:#\d+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);")
+_NEW_LINE = re.compile(r"\s(?:x|y|dy)\s*=")  # A <tspan> with a position of its own.
+
+
+def markup_readings(text: Reading, *, markdown: bool = False) -> Iterator[Reading]:
+    """Yields the readings of HTML or SVG: what it shows, its tags, its comments and its scripts."""
+    shown: list[_Edit] = []
+    tags: list[_Edit] = []  # Leaves only the tags.
+    hidden: list[Reading] = []
+    position = 0
+    for match in _MARKUP.finditer(text.text):
+        start, end = match.span()
+        tag_end = end
+        if match["comment"] is not None:
+            hidden.append(text.part(*match.span("comment")))
+            shown.append((start, end, ""))
+            continue
+        if match["cdata"] is not None:
+            inner_start, inner_end = match.span("cdata")
+            shown += [(start, inner_start, ""), (inner_end, end, "")]
+            continue
+        if match["code"] is not None:
+            tag_end = match.start("code")
+            hidden.append(text.part(tag_end, end))
+            shown.append((start, end, BREAK))
+        else:
+            shown.append((start, end, _shown_for_tag(match)))
+        if position < start:
+            tags.append((position, start, BREAK))
+        position = tag_end
+    if position < len(text.text):
+        tags.append((position, len(text.text), BREAK))
+
+    visible = text.edited(shown)
+    yield _without_entities(_without_markdown(visible) if markdown else visible)
+    yield _without_entities(text.edited(tags))
+    for part in hidden:
+        yield from text_readings(part)
+
+
+def _shown_for_tag(match: re.Match[str]) -> str:
+    """Returns what a reader sees in the place of a tag: nothing, a line break or another block."""
+    name = (match["tag"] or "").rpartition(":")[2].lower()
+    if name in _BLOCKS:
+        return BREAK
+    if name == "br" or (name == "tspan" and _NEW_LINE.search(match["attributes"])):
+        return "\n"
+    return ""
+
+
+def _without_entities(text: Reading) -> Reading:
+    return text.edited((*match.span(), html.unescape(match.group())) for match in _ENTITY.finditer(text.text))
+
+
+# --- What a text holds that is no text -----------------------------------------------------------
+
+_DATA_ADDRESS = re.compile(
+    r"""(?<!\w)data:(?P<type>[\w.+-]+/[\w.+-]+)(?:;[\w.+-]+=[^;,"'\s]*)*(?P<base64>;base64)?,""", re.IGNORECASE
+)
+_BASE64 = re.compile(r"(?:[A-Za-z0-9+/=%]+|\\/)*")
+_BASE64_IN_QUOTES = re.compile(r"(?:[A-Za-z0-9+/=%\s]+|\\/)*")
+_ADDRESS_ENDS = {'"': re.compile('"'), "'": re.compile("'"), "(": re.compile(r"\)")}
+_ADDRESS_END = re.compile(r"""[\s"'<>)]""")
+# Numbers that draw a shape can look like card numbers, and names of XML vocabularies are no addresses.
+_NOT_TEXT = re.compile(
+    r"""(?<=\s)(?:d|points|viewBox|values|stroke-dasharray|[xy]|d[xy]|rotate|coords|key(?:Times|Splines|Points))
+        \s*=\s*\\?(["'])[-+.,;\s\dACEHLMQSTVZ]*\\?\1
+    |https?://(?:schemas\.(?:openxmlformats|microsoft)\.|www\.w3\.org/|purl\.org/)[^\s"'<>]*""",
+    re.VERBOSE | re.IGNORECASE,
+)
+
+
+def is_vocabulary(address: str) -> bool:
+    """Returns whether an address is the name of an XML vocabulary, which every such file holds."""
+    return address.startswith("http") and _NOT_TEXT.fullmatch(address) is not None
+
+
+def split_embedded(source: str) -> tuple[Reading, list[Embedded]]:
+    """Reads a source without the files in its data addresses, and returns those files."""
+    edits: list[_Edit] = []
+    embedded: list[Embedded] = []
+    position = 0
+    while match := _DATA_ADDRESS.search(source, position):
+        position = match.end()
+        end = _address_end(source, match)
+        payload = source[match.end() : end].strip()
+        if payload:
+            edits.append((match.start(), end, BREAK))
+            embedded.append(Embedded(match["type"].lower(), _decoded(payload, match["base64"]), match.start()))
+            position = end
+    text = Reading.of(source).edited(edits)
+    return text.edited((*match.span(), BREAK) for match in _NOT_TEXT.finditer(text.text)), embedded
+
+
+def _address_end(source: str, match: re.Match[str]) -> int:
+    opener = source[match.start() - 1 : match.start()]
+    if match["base64"]:
+        found = (_BASE64_IN_QUOTES if opener in ('"', "'") else _BASE64).match(source, match.end())
+        return found.end() if found else match.end()
+    found = _ADDRESS_ENDS.get(opener, _ADDRESS_END).search(source, match.end())
+    return found.start() if found else len(source)
+
+
+def _decoded(payload: str, is_base64: str | None) -> bytes | None:
+    if not is_base64:
+        return urllib.parse.unquote_to_bytes(html.unescape(payload))
+    data = urllib.parse.unquote_to_bytes("".join(payload.replace("\\/", "/").split())).rstrip(b"=")
+    try:
+        return base64.b64decode(data + b"=" * (-len(data) % 4))
+    except binascii.Error:
+        return None

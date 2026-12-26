@@ -1,0 +1,377 @@
+"""Check files against a PII matrix: Markdown, HTML, SVG, other text, DOCX, PPTX and PDF.
+
+The check changes nothing. It reports places and never the value that it found, and it lists what it could
+not read, so that nobody takes an unread file for a clean one.
+"""
+from __future__ import annotations
+
+import dataclasses
+import io
+import os
+import re
+import shutil
+import subprocess
+import xml.etree.ElementTree as ET
+import zipfile
+import zlib
+from collections.abc import Callable, Iterable, Iterator
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import pii_policy
+import pii_text
+
+_OFFICE = {".docx", ".docm", ".dotx", ".dotm", ".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".ppsm"}
+_MARKUP = {".html", ".htm", ".xhtml", ".svg", ".xml"}
+_MARKUP_START = re.compile(r"\s*<(?:!doctype|\?xml|html|svg)\b", re.IGNORECASE)
+_PICTURES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ico", ".emf", ".wmf", ".avif"}
+# Fonts hold no text of the document. ".odttf" and ".fntdata" are the fonts inside DOCX and PPTX.
+_FONTS = {".woff", ".woff2", ".ttf", ".otf", ".ttc", ".eot", ".odttf", ".fntdata"}
+_FONT_STARTS = (b"wOFF", b"wOF2", b"OTTO", b"ttcf", b"\0\1\0\0")
+_OLE_START = b"\xd0\xcf\x11\xe0"
+# Parts that say something about a document but are not its content.
+_ABOUT_PARTS = ("[Content_Types].xml", "docProps/", "customXml/")
+_MASK = "***"
+
+_PICTURE = "a picture: text inside it cannot be read"
+_NO_TEXT = "not a text in UTF-8"
+
+
+def check(target: Path, policy: pii_policy.Policy, classification: str) -> dict[str, Any]:
+    """Checks a file, or a folder with everything below it, for a classification that is not internal.
+
+    Returns:
+        not_replaced: Findings {id, name, count, locations} of the blocked items.
+        warnings: Findings of the items that only warn.
+        inspected: The number of files whose content was read, also in part.
+        not_inspected: Entries {file, where, reason} for what could not be read.
+        result: "found", "none_found" or "nothing_inspected".
+
+    Raises:
+        FileNotFoundError: The target does not exist.
+    """
+    if not target.exists():
+        raise FileNotFoundError(f"File or folder not found: {target}")
+    scan = _Scan(policy, classification)
+    name = os.path.basename(os.path.abspath(target))
+    if target.is_dir():
+        scan.search_plain(name, ".", "folder name")
+        _check_folder(scan, target)
+    else:
+        file = scan.masked(name)
+        scan.search_plain(name, file, "file name")
+        _check_file(scan, target, file)
+    return scan.report()
+
+
+@dataclasses.dataclass
+class _Finding:
+    item: pii_policy.Item
+    count: int = 0
+    # A dict keeps the order and holds each location once.
+    locations: dict[tuple[str, str], None] = dataclasses.field(default_factory=dict)
+
+
+class _Scan:
+    """What a check has found, and what it could not read."""
+
+    def __init__(self, policy: pii_policy.Policy, classification: str) -> None:
+        self.inspected = 0
+        self._policy = policy
+        self._classification = classification
+        self._findings: dict[str, _Finding] = {}
+        self._missed: list[dict[str, str]] = []
+
+    def search(self, readings: Iterable[pii_text.Reading], file: str, where: Callable[[int], str]) -> None:
+        """Records the items in the readings of one source; `where` names a position in the source."""
+        for place in self._places(readings):
+            finding = self._findings.setdefault(place.item.id, _Finding(place.item))
+            finding.count += 1
+            finding.locations[file, where(place.start)] = None
+
+    def search_plain(self, text: str, file: str, where: str) -> None:
+        self.search([pii_text.Reading.of(text)], file, lambda _: where)
+
+    def masked(self, name: str) -> str:
+        """Returns the name of a file, folder or part without the values that are found in it."""
+        spans: list[tuple[int, int]] = []
+        for place in self._places([pii_text.Reading.of(name)]):
+            if spans and place.start < spans[-1][1]:
+                spans[-1] = (spans[-1][0], max(spans[-1][1], place.end))
+            else:
+                spans.append((place.start, place.end))
+        for start, end in reversed(spans):
+            name = f"{name[:start]}{_MASK}{name[end:]}"
+        return name
+
+    def miss(self, file: str, where: str, reason: str) -> None:
+        """Records something that could not be read; `where` is empty for a whole file."""
+        entry = {"file": file, "where": where, "reason": reason}
+        if entry not in self._missed:
+            self._missed.append(entry)
+
+    def report(self) -> dict[str, Any]:
+        blocked = self._listed("block")
+        warnings = self._listed("warn")
+        if blocked or warnings:
+            result = "found"
+        else:
+            result = "none_found" if self.inspected else "nothing_inspected"
+        return {
+            "not_replaced": blocked,
+            "warnings": warnings,
+            "inspected": self.inspected,
+            "not_inspected": self._missed,
+            "result": result,
+        }
+
+    def _places(self, readings: Iterable[pii_text.Reading]) -> list[pii_text.Place]:
+        places = pii_text.find_places(self._policy, readings)
+        return [place for place in places if pii_policy.action(place.item, self._classification) != "allow"]
+
+    def _listed(self, action: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": finding.item.id,
+                "name": finding.item.name,
+                "count": finding.count,
+                "locations": [{"file": file, "where": where} for file, where in finding.locations],
+            }
+            for finding in self._findings.values()
+            if pii_policy.action(finding.item, self._classification) == action
+        ]
+
+
+# --- Folders and files ---------------------------------------------------------------------------
+
+
+def _check_folder(scan: _Scan, folder: Path) -> None:
+    def shown(path: str) -> str:
+        parts = Path(path).relative_to(folder).parts
+        return "/".join(map(scan.masked, parts)) or "."
+
+    def miss_folder(error: OSError) -> None:
+        scan.miss(shown(error.filename), "", f"the folder cannot be opened ({error.strerror})")
+
+    for parent, folders, files in os.walk(folder, onerror=miss_folder):
+        folders.sort()
+        for name in folders:
+            path = os.path.join(parent, name)
+            scan.search_plain(name, shown(path), "folder name")
+            if os.path.islink(path):
+                scan.miss(shown(path), "", "a link to a folder, which is not followed")
+        for name in sorted(files):
+            path = os.path.join(parent, name)
+            scan.search_plain(name, shown(path), "file name")
+            _check_file(scan, Path(path), shown(path))
+
+
+def _check_file(scan: _Scan, path: Path, file: str) -> None:
+    suffix = path.suffix.lower()
+    if suffix in _FONTS:
+        return
+    if not path.is_file():
+        scan.miss(file, "", "not a regular file, or a link to nothing")
+        return
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        scan.miss(file, "", f"the file cannot be opened ({exc.strerror})")
+        return
+    if suffix in _OFFICE:
+        read = _check_office(scan, data, file)
+    elif suffix == ".pdf" or data.startswith(b"%PDF-"):
+        read = _check_pdf(scan, path, file)
+    else:
+        read = _check_content(scan, data, suffix, file, "")
+    scan.inspected += read
+
+
+def _check_content(scan: _Scan, data: bytes, suffix: str, file: str, where: str) -> bool:
+    """Checks a file, or a file inside another one, and returns whether it was read."""
+    if suffix in _FONTS or data.startswith(_FONT_STARTS):
+        return False
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = "\0"
+    if "\0" in text:
+        scan.miss(file, where, _PICTURE if suffix in _PICTURES else _NO_TEXT)
+        return False
+
+    def named(position: int) -> str:
+        return where or f"line {text.count(chr(10), 0, position) + 1}"
+
+    reading, embedded = pii_text.split_embedded(text)
+    is_markup = suffix in _MARKUP or _MARKUP_START.match(text)
+    scan.search((pii_text.markup_readings if is_markup else pii_text.text_readings)(reading), file, named)
+    for inner in embedded:
+        inner_where = f"{named(inner.start)}, embedded {inner.media_type}"
+        if inner.data is None:
+            scan.miss(file, inner_where, "the embedded file is damaged")
+        elif "font" not in inner.media_type:
+            kind = ".png" if inner.media_type.startswith("image/") and "svg" not in inner.media_type else ""
+            _check_content(scan, inner.data, kind, file, inner_where)
+    return True
+
+
+# --- DOCX and PPTX -------------------------------------------------------------------------------
+
+
+def _check_office(scan: _Scan, data: bytes, file: str) -> bool:
+    try:
+        package = zipfile.ZipFile(io.BytesIO(data))
+    except (zipfile.BadZipFile, ValueError):
+        old = data.startswith(_OLE_START)
+        scan.miss(file, "", "encrypted or in the format of an old Office" if old else "the file is damaged")
+        return False
+    with package:
+        parts = [part for part in package.infolist() if not part.is_dir()]
+        if any(part.flag_bits & 1 for part in parts):
+            scan.miss(file, "", "the file is encrypted")
+            return False
+        read = False
+        for part in parts:
+            name = scan.masked(part.filename)
+            scan.search_plain(part.filename, file, f"{name} (part name)")
+            is_content = not part.filename.startswith(_ABOUT_PARTS) and not part.filename.endswith(".rels")
+            read |= _check_part(scan, package, part, file, name) and is_content
+    if not read:
+        scan.miss(file, "", "no content could be read")
+    return read
+
+
+def _check_part(scan: _Scan, package: zipfile.ZipFile, part: zipfile.ZipInfo, file: str, where: str) -> bool:
+    try:
+        data = package.read(part)
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, OSError, ValueError):
+        scan.miss(file, where, "the part is damaged")
+        return False
+    if not part.filename.endswith((".xml", ".rels", ".vml")):
+        return _check_content(scan, data, PurePosixPath(part.filename).suffix.lower(), file, where)
+    try:
+        texts = list(_office_texts(ET.fromstring(data), None))
+    except (ET.ParseError, ValueError, LookupError, RecursionError):
+        scan.miss(file, where, "the part is no valid XML")
+        return False
+    scan.search_plain(pii_text.BREAK.join(texts), file, where)
+    return True
+
+
+def _office_texts(element: ET.Element, pieces: dict[str, list[str]] | None) -> Iterator[str]:
+    """Yields the attributes and texts of an element and everything in it.
+
+    Args:
+        element: An element of an Office part.
+        pieces: The texts of the paragraph around it by the element that holds them, so that shown text
+            is not mixed with field codes and deleted text; None outside a paragraph.
+    """
+    name = element.tag.rpartition("}")[2]
+    # With their names, because "password" is what tells that a value is a secret.
+    attributes = [
+        f'{key.rpartition("}")[2]}="{value}"' for key, value in element.items() if not pii_text.is_vocabulary(value)
+    ]
+    if attributes:
+        yield " ".join(attributes)
+
+    own: dict[str, list[str]] | None = {} if name == "p" else pieces
+    if own is None:
+        yield element.text or ""
+    elif name in ("br", "cr", "tab"):
+        own.setdefault("t", []).append("\n")
+    elif name == "noBreakHyphen":
+        own.setdefault("t", []).append("-")
+    elif element.text:
+        own.setdefault(name, []).append(element.text)
+    for child in element:
+        yield from _office_texts(child, own)
+        if child.tail and not child.tail.isspace():
+            yield child.tail
+    if name == "p" and own:
+        yield from map("".join, own.values())
+
+
+# --- PDF -----------------------------------------------------------------------------------------
+
+
+def _check_pdf(scan: _Scan, path: Path, file: str) -> bool:
+    if not shutil.which("pdftotext"):
+        scan.miss(file, "", "pdftotext (poppler-utils) is not installed")
+        return False
+    text = _poppler("pdftotext", "-enc", "UTF-8", path, "-")
+    if text is None:
+        scan.miss(file, "", "pdftotext cannot read the file: it is damaged or encrypted")
+        return False
+
+    scan.search(_pdf_readings(text), file, lambda position: f"page {text.count(chr(12), 0, position) + 1}")
+    _check_pdf_information(scan, path, file)
+    _check_pdf_extras(scan, path, file)
+    if not text.strip():
+        scan.miss(file, "", "the pages hold no text that can be read, as in a scan")
+        return False
+    return True
+
+
+def _pdf_readings(text: str) -> Iterator[pii_text.Reading]:
+    """Yields the text of a PDF, and once more with the words that a line end cuts put together."""
+    reading = pii_text.Reading.of(text)
+    reading = reading.edited(
+        (*match.span(), pii_text.BREAK) for match in re.finditer(r"\n[ \t]*\n\s*", reading.text)
+    )
+    yield reading
+    joined = reading.edited((*match.span(), "") for match in re.finditer(r"[ \t]*[\r\n\f]+", reading.text))
+    yield dataclasses.replace(joined, phrases_only=True)
+
+
+def _check_pdf_information(scan: _Scan, path: Path, file: str) -> None:
+    where = "document information"
+    information = _poppler("pdfinfo", "-enc", "UTF-8", path)
+    if information is None:
+        scan.miss(file, where, "pdfinfo (poppler-utils) is not installed or cannot read it")
+    else:
+        scan.search_plain(information, file, where)
+        for label, option in (("Custom Metadata", "-custom"), ("Metadata Stream", "-meta")):
+            if not re.search(rf"^{label}:\s+yes", information, re.MULTILINE):
+                continue
+            metadata = _poppler("pdfinfo", "-enc", "UTF-8", option, path)
+            if metadata is None:
+                scan.miss(file, label.lower(), f"pdfinfo {option} cannot read it")
+            else:
+                reading, _ = pii_text.split_embedded(metadata)
+                scan.search(pii_text.markup_readings(reading), file, lambda _, label=label: label.lower())
+
+
+def _check_pdf_extras(scan: _Scan, path: Path, file: str) -> None:
+    """Checks the link addresses, and lists the pictures and attached files."""
+    links = _poppler("pdfinfo", "-enc", "UTF-8", "-url", path)
+    if links is None:
+        scan.miss(file, "link addresses", "pdfinfo -url (poppler-utils) is missing or cannot read them")
+    else:
+        scan.search_plain(links, file, "link addresses")
+
+    attached = _poppler("pdfdetach", "-enc", "UTF-8", "-list", path)
+    if attached is None:
+        scan.miss(file, "attached files", "pdfdetach (poppler-utils) is missing or cannot read them")
+    else:
+        for name in re.findall(r"^\d+: (.*)", attached, re.MULTILINE):
+            where = f"attached file {scan.masked(name)}"
+            scan.search_plain(name, file, where)
+            scan.miss(file, where, "an attached file is not read")
+
+    pictures = _poppler("pdfimages", "-list", path)
+    if pictures is None:
+        scan.miss(file, "pictures", "pdfimages (poppler-utils) is missing or cannot list them")
+    else:
+        for page in re.findall(r"^\s*(\d+)\s+\d+\s+image\s", pictures, re.MULTILINE):
+            scan.miss(file, f"pictures on page {page}", _PICTURE)
+
+
+def _poppler(tool: str, *arguments: str | Path) -> str | None:
+    """Returns what a poppler tool prints, or None when it is missing or fails."""
+    # An absolute path never looks like an option.
+    command = [tool, *(str(part.absolute()) if isinstance(part, Path) else part for part in arguments)]
+    try:
+        done = subprocess.run(command, capture_output=True, check=False)
+    except FileNotFoundError:
+        return None
+    return done.stdout.decode("utf-8", errors="replace") if done.returncode == 0 else None
