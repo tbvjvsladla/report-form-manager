@@ -19,6 +19,8 @@ import os
 import re
 import tempfile
 import urllib.parse
+import xml.etree.ElementTree as ET
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,7 @@ _Edit = tuple[int, int, str]  # Start and end in a text, and what takes the plac
 _Encode = Callable[[str], str]
 
 _PUNCTUATION = re.compile(r"[!-/:-@\[-`{-~]")
+_MERMAID_SIGNS = re.compile(r"""[\[\](){}<>|"*~&\\:;]""")
 _PRIVATE = 0xE000  # The first character that Unicode leaves without a meaning; it is as narrow as a sign.
 _NOT_IN_FILE_NAMES = re.compile(r'[/\\:*?"<>|\x00-\x1f\x7f]')
 # A phrase in the address of a link is found only after the text of the link is replaced.
@@ -68,6 +71,7 @@ class Replacer:
         """
         self.found = found
         self.changed: dict[str, None] = {}  # A dict keeps the order.
+        self._mermaid_drawings: dict[str, str] = {}  # Each picture as it was, with the new one.
         self._policy = policy
         self._classification = classification
         self._program = program
@@ -154,12 +158,13 @@ class Replacer:
         shadow = source
         for start, end in done:
             shadow = f"{shadow[:start]}{'x' * (end - start)}{shadow[end:]}"
-        for start, end, encode in _code_blocks(source):
+        for start, end, is_mermaid in _code_blocks(source):
             shadow = f"{shadow[:start]}{pii_text.BREAK * (end - start)}{shadow[end:]}"
             if any(start <= first < end for first, _ in done):
                 continue  # The path of a picture.
             code = source[start:end]
-            new = self._replaced_plain(code, encode, file, lambda at, start=start: where(start + at))
+            replace = self._mermaid if is_mermaid and not self._writes_stand_ins else self._code
+            new = replace(code, file, lambda at, start=start: where(start + at))
             if new != code:
                 edits.append((start, end, new))
 
@@ -177,6 +182,77 @@ class Replacer:
                 rewritten.add(address)
                 edits.append((*address, self._automatic_link(source[address[0] + 1 : address[1] - 1])))
         return _without_overlaps(edits)
+
+    def _code(self, code: str, file: str, where: Callable[[int], str]) -> str:
+        return self._replaced_plain(code, str, file, where)
+
+    def _mermaid(self, code: str, file: str, where: Callable[[int], str]) -> str:
+        """Returns Mermaid that draws the replacements.
+
+        Mermaid as kami-ko reads it has no way to escape a sign: "]" ends the label of "A[...]", in quotes too.
+        So the drawing decides. First each phrase becomes a plain word, which fits everywhere; this shows
+        what the picture must look like. Then each replacement is written as it is where the picture stays
+        the same, and with its signs in full width where it does not. A name that is not drawn, such as the id
+        of a node with a label, keeps the plain word.
+
+        Raises:
+            ValueError: Mermaid can draw a replacement in neither way.
+        """
+        places = self._chosen(pii_text.plain_readings(pii_text.Reading.of(code)))
+        if not places:
+            return code
+        for place in places:
+            self._record(place, file, where)
+        prefix = "hidden"
+        while prefix in code:
+            prefix += "x"
+
+        def written(news: Sequence[str]) -> str:
+            return _edited(code, [(place.start, place.end, new) for place, new in zip(places, news)])
+
+        # An id that comes twice must stay one id, so equal phrases get one word where the picture needs it.
+        phrases = [code[place.start : place.end] for place in places]
+        plain = [f"{prefix}{phrases.index(phrase) + 1}x" for phrase in phrases]
+        plain_words, plain_shapes = _picture(self._draw_mermaid(written(plain)))
+        apart = [f"{prefix}{number}x" for number in range(1, len(places) + 1)]
+        apart_words, apart_shapes = _picture(self._draw_mermaid(written(apart)))
+        same = dict(zip(apart, plain))
+        merged = sorted(re.sub(rf"{prefix}\d+x", lambda word: same[word.group()], text) for text in apart_words)
+        if (merged, apart_shapes) == (plain_words, plain_shapes):
+            plain, plain_words = apart, apart_words
+        is_drawn = [any(word in text for text in plain_words) for word in plain]
+
+        def draws(news: Sequence[str]) -> str | None:
+            """Returns the drawing, or None when it is another picture."""
+            shown = dict(zip(plain, news))
+            expected = sorted(re.sub(rf"{prefix}\d+x", lambda word: shown[word.group()], text) for text in plain_words)
+            try:
+                drawing = self._draw_mermaid(written(news))
+            except kami_ko.KamiKoError:
+                return None
+            return drawing if _picture(drawing) == (expected, plain_shapes) else None
+
+        literal = [self._new(place) if drawn else word for place, drawn, word in zip(places, is_drawn, plain)]
+        news, drawing = literal, draws(literal)
+        if drawing is None:
+            news = [_wide(new) if drawn else new for new, drawn in zip(literal, is_drawn)]
+            drawing = draws(news)
+            if drawing is None:
+                raise ValueError(
+                    f"Mermaid cannot draw a replacement in the picture at {where(0)} of {file}; "
+                    "give the node or participant a label, or write the picture without the phrase"
+                )
+            for word in dict.fromkeys(plain):
+                tried = [old if own == word else new for old, own, new in zip(literal, plain, news)]
+                better = draws(tried) if tried != news else None
+                if better is not None:
+                    news, drawing = tried, better
+        self._mermaid_drawings[self._draw_mermaid(code)] = drawing
+        return written(news)
+
+    def _draw_mermaid(self, code: str) -> str:
+        # Mermaid ignores the space before a line, and Pandoc takes away the signs of a quote.
+        return self._drawn("mermaid", "drawing.mmd", re.sub(r"^[ \t>]+", "", code, flags=re.MULTILINE))
 
     def _automatic_link(self, address: str) -> str:
         """Returns <address> as a link whose text and target are written in different ways."""
@@ -241,11 +317,14 @@ class Replacer:
         return _edited(new_source, embedded_edits(new_source))
 
     def _draw(self, command: str, spec: dict[str, Any]) -> str:
+        return self._drawn(command, "spec.json", json.dumps(spec, ensure_ascii=False)).rstrip("\n")
+
+    def _drawn(self, command: str, name: str, source: str) -> str:
         with tempfile.TemporaryDirectory(prefix="rfm-drawing-") as work:
-            spec_file, drawing = Path(work) / "spec.json", Path(work) / "drawing.svg"
-            spec_file.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
-            kami_ko.run_kami_ko(self._program, command, spec_file, drawing)
-            return read_text(drawing).rstrip("\n")
+            source_file, drawing = Path(work) / name, Path(work) / "drawing.svg"
+            write_text(source_file, source)
+            kami_ko.run_kami_ko(self._program, command, source_file, drawing)
+            return read_text(drawing)
 
     # --- The files of a manuscript ----------------------------------------------------------------
 
@@ -274,7 +353,7 @@ class Replacer:
             if (manuscript.parent / name).is_file():
                 data = json.loads(read_text(manuscript.parent / name))
                 record = name if name == "facts.json" and records_facts else None
-                new = self._facts(data, record, files.drawings)
+                new = self._facts(data, record, files.drawings | self._mermaid_drawings)
                 _write_json(folder / name, new)
         return copy
 
@@ -450,6 +529,13 @@ def readable(message: str) -> str:
     )
 
 
+def _picture(svg: str) -> tuple[list[str], Counter[str]]:
+    """Returns the texts of a drawing and how many elements of each kind it has, but not where they are."""
+    elements = list(ET.fromstring(svg).iter())
+    texts = ["".join(element.itertext()) for element in elements if element.tag.endswith("}text")]
+    return sorted(texts), Counter(element.tag for element in elements)
+
+
 def _is_only_signs(source: str, start: int, end: int, signs: Sequence[_Span]) -> bool:
     inside = sum(last - first for first, last in signs if start <= first and last <= end)
     return inside == end - start
@@ -476,8 +562,9 @@ def _identifier(text: str) -> str:
     return re.sub(r"\s+", "-", re.sub(r"[^\w\s.-]", "", text)).lower()
 
 
-def _mermaid(text: str) -> str:
-    return _PUNCTUATION.sub(lambda match: f"#{ord(match.group())};", text)
+def _wide(text: str) -> str:
+    """Returns the text with the signs that Mermaid can take for its own in full width, which reads the same."""
+    return _MERMAID_SIGNS.sub(lambda match: chr(ord(match.group()) + 0xFEE0), text)
 
 
 def _css_string(text: str) -> str:
@@ -562,17 +649,17 @@ def _front_matter_end(source: str) -> int:
     return match.end() if match else 0
 
 
-def _code_blocks(source: str) -> Iterator[tuple[int, int, _Encode]]:
-    """Yields the start and end of the content of each code block, and how to write a text in it."""
+def _code_blocks(source: str) -> Iterator[tuple[int, int, bool]]:
+    """Yields the start and end of the content of each code block, and whether it is Mermaid."""
     position = _front_matter_end(source)
     for match in _FENCED.finditer(source, position):
         yield from _indented_blocks(source, position, match.start())
-        yield *match.span("code"), _mermaid if re.search(r"\bmermaid\b", match["info"], re.IGNORECASE) else str
+        yield *match.span("code"), re.search(r"\bmermaid\b", match["info"], re.IGNORECASE) is not None
         position = match.end()
     yield from _indented_blocks(source, position, len(source))
 
 
-def _indented_blocks(source: str, start: int, end: int) -> Iterator[tuple[int, int, _Encode]]:
+def _indented_blocks(source: str, start: int, end: int) -> Iterator[tuple[int, int, bool]]:
     """Yields the indented code blocks between two positions. In a list the same lines are text."""
     for match in _INDENTED.finditer(source, start, end):
         lines = source[start : match.start()].splitlines()
@@ -580,7 +667,7 @@ def _indented_blocks(source: str, start: int, end: int) -> Iterator[tuple[int, i
             continue  # The lines continue a paragraph.
         outer = next((line for line in reversed(lines) if line.strip() and not re.match(r" {4}|\t", line)), "")
         if not _LIST_ITEM.match(outer) and not re.match(r" {2,}", outer):
-            yield *match.span(), str
+            yield *match.span(), False
 
 
 class _MarkdownContexts:
