@@ -18,6 +18,7 @@ from culture_resolver import init_culture, list_cultures, resolve_culture
 from domain_lexicon import add_or_update_entry, load_lexicon
 from form_overlay import CLASSIFICATIONS, build_form_spec
 import pii_middleware
+import pii_policy
 from polish_engine import polish_markdown, prepare_polish_bundle
 from publish_gate import evaluate_publish_gate, refuse_retired_policy
 
@@ -284,6 +285,34 @@ def cmd_publish_check(args: argparse.Namespace) -> int:
     return 0 if verdict["allowed"] else 2
 
 
+def cmd_pii(args: argparse.Namespace) -> int:
+    try:
+        company_dir = _active_company_dir(args, auto_scaffold=False)
+        if company_dir is None:
+            raise ValueError("active_culture is OFF; the PII matrix belongs to a company (use --culture <slug>)")
+        path = company_dir / "pii_policy.json"
+        if args.pii_cmd == "add":
+            result = pii_policy.add_item(path, _pii_changes(args))
+        elif args.pii_cmd == "remove":
+            result = pii_policy.remove_item(path, args.id)
+        else:
+            result = {"culture": company_dir.name, **pii_policy.show(path)}
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _pii_changes(args: argparse.Namespace) -> dict:
+    """Return the item fields that the options of 'pii add' give."""
+    keys = ("id", "name", "values", "format", "pattern", "must_hit", "must_pass", "replacement", "reason")
+    changes = {key: getattr(args, key) for key in keys if getattr(args, key) is not None}
+    cells = {"confidential": args.confidential, "external": args.external}
+    matrix = {cell: action for cell, action in cells.items() if action is not None}
+    return {**changes, "matrix": matrix} if matrix else changes
+
+
 def cmd_pii_scan(args: argparse.Namespace) -> int:
     try:
         if args.policy:
@@ -486,6 +515,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_config_args(p_pub)
     p_pub.set_defaults(func=cmd_publish_check)
+
+    p_matrix = sub.add_parser("pii", help="Manage the company's matrix of private items and classifications")
+    matrix_sub = p_matrix.add_subparsers(dest="pii_cmd", required=True)
+    p_m_show = matrix_sub.add_parser("show", help="Show every item with its action per classification")
+    p_m_add = matrix_sub.add_parser("add", help="Register an item, or change the item with the same name")
+    p_m_add.add_argument("--name", required=True)
+    p_m_add.add_argument("--id", default=None, help="Default: made automatically")
+    p_m_add.add_argument("--value", dest="values", action="append", help="Exact phrase; repeat for more spellings")
+    p_m_add.add_argument("--format", default=None, help=f"Built-in format: {', '.join(pii_policy.FORMATS)}")
+    p_m_add.add_argument("--pattern", default=None, help="Regular expression; needs --must-hit and --must-pass")
+    p_m_add.add_argument("--must-hit", action="append", metavar="TEXT", help="Example the pattern must find")
+    p_m_add.add_argument("--must-pass", action="append", metavar="TEXT", help="Example the pattern must not find")
+    for cell in ("confidential", "external"):
+        p_m_add.add_argument(f"--{cell}", choices=pii_policy.ACTIONS, default=None, help="Default: warn")
+    p_m_add.add_argument("--replacement", default=None, help=f"Default: {pii_policy.DEFAULT_REPLACEMENT}")
+    p_m_add.add_argument("--reason", required=True)
+    p_m_remove = matrix_sub.add_parser("remove", help="Remove an item")
+    p_m_remove.add_argument("id")
+    for p_matrix_cmd in (p_m_show, p_m_add, p_m_remove):
+        _add_common_config_args(p_matrix_cmd)
+        p_matrix_cmd.set_defaults(func=cmd_pii)
 
     p_pii = sub.add_parser("pii-scan", help="Scan Markdown or rendered HTML/PDF/DOCX artifacts against Culture PII policy")
     p_pii.add_argument("target", nargs="?", default=None, help="File (.md/.html/.pdf/.docx) or folder to scan")

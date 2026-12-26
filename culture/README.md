@@ -12,7 +12,8 @@
 ```text
 culture/local/<company_slug>/
 ├─ brand_profile.json  domain_lexicon.json  company_polish_rules.json
-├─ pii_policy.json     publish_policy.json  report_guidelines.md
+├─ publish_policy.json report_guidelines.md
+├─ pii_policy.json     비공개정보 매트릭스. 첫 항목을 등록할 때 생긴다
 ├─ assets/  styles/    회사 공통 로고와 표지 CSS(L1). 모든 양식이 물려받는다
 └─ forms/<양식>/       form.json과 그 양식에만 필요한 파일
 ```
@@ -46,14 +47,26 @@ culture/local/<company_slug>/
 - 규칙을 고친 뒤 `python3 -B scripts/company_polish.py <규칙 파일>`로 예문을 확인한다(`COMPANY_POLISH OK`).
 - 파일이 없으면 회사 윤문 규칙 없이 동작한다.
 
-## Culture PII 보호 정책 (`pii_policy.json`)
-`company_polish_rules.json`은 산문 윤문 규칙이라 코드블록·인라인 코드·표·일반 frontmatter를 건너뛴다. 외부 배포용 보고서에서 민감정보·로컬 경로·비공개 프로젝트명·회사명을 누수 없이 차단하려면 `pii_policy.json`(`enabled: true`)을 사용한다.
+## 비공개정보 매트릭스 (`pii_policy.json`)
+무엇이 비공개이고 공개등급마다 어떻게 다루는지를 항목별로 적는다. 형식은 `schema/pii_policy.schema.json`에, 가짜 값으로 쓴 예시는 `templates/pii_policy.example.json`에 있다. 실제 값은 `culture/local/`에만 둔다.
 
-- LangChain `PIIMiddleware` 패턴(내장 감지기 + 커스텀 정규식, 전략 `block`·`redact`·`mask`·`hash`, 정확한 값 기반 `allowlist`, 결정론적 스팬 중첩 해소)을 Python 표준 라이브러리만으로 구현했다.
-- `prepare`는 전 영역 탐지 결과를 `polish_brief.md`에 싣고, `polish`는 본문·frontmatter·펜스/인라인 코드·표·링크에 남은 위반을 `unresolved_aborts`로 차단하며, `publish-check`는 최종 `report.html`·`report.pdf`·`report.docx`(본문·`docProps` 메타데이터)까지 Fail-Closed로 재검사한다.
-- 외부 배포 폴더 검수 시 `rfm.py pii-scan <배포폴더> --strict-external`로 본문 PII와 함께 내부 파일(`rfm/original.md`, `rfm/sources.json`, `build.json` 등) 잔존 여부를 함께 점검한다.
-- 규칙을 고친 뒤 `python3 -B scripts/pii_middleware.py <pii_policy.json>` 또는 `rfm.py pii-scan --selftest`로 `must_hit`/`must_pass` 예문을 확인한다(`PII_POLICY OK`).
-- 파일이 없거나 `enabled: false`이면 PII 게이트 없이 기존과 동일하게 동작한다.
+- 항목은 `values`(정확한 구문, 대소문자 구분), `format`(내장 형식), `pattern`(정규식) 중 하나로 찾는다. `pattern`에는 `must_hit`·`must_pass` 예문이 있어야 한다.
+- `matrix`의 `confidential`과 `external`에 `allow`(허용) · `warn`(경고) · `block`(차단)을 적는다. 적지 않은 칸은 경고다. 내부용은 언제나 허용이므로 적지 않는다.
+- 차단한 구문은 `replacement`로 바꾼다. 적지 않으면 `[비공개]`다. 대체 표현 자체가 차단되는 항목은 거절한다.
+- 내장 형식 `email` · `kr_phone` · `kr_rrn` · `credit_card` · `local_path` · `secret`은 등록하지 않아도 경고한다. `url` · `ip` · `mac_address`는 등록했을 때만 찾는다.
+- 비밀번호나 토큰은 `values`에 적지 않고 `format: "secret"`으로 잡는다.
+- `allow`에 `value`와 `reason`으로 적은 구문 안에서 걸린 것은 무시한다.
+- `culture init`은 이 파일을 만들지 않는다. `pii add`가 첫 항목을 등록할 때 만든다.
+- `schema_version: 1` 파일은 읽지 않는다. `rules`는 `items`로, `strategy`는 `matrix`로, `global_allowlist`는 `allow`로 옮긴다. `enabled` · `surfaces` · `apply_to_classifications`는 없다.
+
+```bash
+python3 -B scripts/rfm.py pii show
+python3 -B scripts/rfm.py pii add --name "고객사 이름" --value "샘플상사" --value "Sample Corp" \
+  --confidential warn --external block --replacement "[고객사]" --reason "계약상 비공개"
+python3 -B scripts/rfm.py pii remove <id>
+```
+
+같은 이름으로 다시 `add`하면 준 값만 바뀐다. `--value`를 주면 구문 목록 전체를 바꾼다.
 
 ## 새 프로젝트 적용 절차
 1. `python3 -B scripts/rfm.py culture init <company_slug>`로 회사 폴더를 만든다.

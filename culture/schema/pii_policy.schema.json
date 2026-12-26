@@ -1,23 +1,81 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "PIIPolicy",
-  "description": "Culture-scoped PII detection and handling policy inspired by LangChain PIIMiddleware (stdlib-only, Fail-Closed across Markdown and rendered artifacts).",
+  "description": "Matrix of private items and document classifications of one company. Read by scripts/pii_policy.py, which also checks what a schema cannot: unique ids and names, the examples of a pattern, and replacements that another item blocks.",
   "type": "object",
-  "required": ["schema_version", "enabled", "rules"],
+  "required": ["schema_version", "items"],
   "additionalProperties": false,
   "properties": {
-    "schema_version": {"type": "integer", "const": 1},
-    "enabled": {"type": "boolean"},
-    "title": {"type": "string"},
-    "description": {"type": "string"},
-    "apply_to_classifications": {
+    "schema_version": {"type": "integer", "const": 2},
+    "items": {
       "type": "array",
-      "description": "Optional subset of classifications (internal/confidential/external). Empty or omitted applies to all.",
-      "items": {"type": "string", "enum": ["internal", "confidential", "external"]}
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "reason", "registered"],
+        "additionalProperties": false,
+        "oneOf": [
+          {"required": ["values"]},
+          {"required": ["format"]},
+          {"required": ["pattern"]}
+        ],
+        "dependentRequired": {
+          "pattern": ["must_hit", "must_pass"],
+          "must_hit": ["pattern"],
+          "must_pass": ["pattern"]
+        },
+        "properties": {
+          "id": {"type": "string", "pattern": "^\\w[\\w.-]*$"},
+          "name": {"type": "string", "minLength": 1},
+          "values": {
+            "type": "array",
+            "description": "Exact phrases, case-sensitive. Never a password or token: use format secret.",
+            "minItems": 1,
+            "items": {"type": "string", "minLength": 1}
+          },
+          "format": {
+            "type": "string",
+            "description": "Built-in format. All but url, ip and mac_address also warn when no item registers them.",
+            "enum": [
+              "email", "kr_phone", "kr_rrn", "credit_card", "local_path", "secret", "url", "ip", "mac_address"
+            ]
+          },
+          "pattern": {"type": "string", "description": "Python regular expression.", "minLength": 1},
+          "must_hit": {
+            "type": "array",
+            "description": "Texts in which the pattern must find something.",
+            "minItems": 1,
+            "items": {"type": "string", "minLength": 1}
+          },
+          "must_pass": {
+            "type": "array",
+            "description": "Texts in which the pattern must find nothing.",
+            "minItems": 1,
+            "items": {"type": "string", "minLength": 1}
+          },
+          "matrix": {
+            "type": "object",
+            "description": "What happens in each classification. A missing cell is warn. Internal documents always allow.",
+            "additionalProperties": false,
+            "properties": {
+              "confidential": {"enum": ["allow", "warn", "block"]},
+              "external": {"enum": ["allow", "warn", "block"]}
+            }
+          },
+          "replacement": {
+            "type": "string",
+            "description": "One line that takes the place of a blocked phrase.",
+            "minLength": 1,
+            "pattern": "^[^`\\r\\n]+$",
+            "default": "[비공개]"
+          },
+          "reason": {"type": "string", "minLength": 1},
+          "registered": {"type": "string", "format": "date"}
+        }
+      }
     },
-    "global_allowlist": {
+    "allow": {
       "type": "array",
-      "description": "Reviewed exact-value exceptions allowed across rules (matched case-insensitively).",
+      "description": "Reviewed exact phrases, case-sensitive. A hit inside one is ignored.",
       "items": {
         "type": "object",
         "required": ["value", "reason"],
@@ -25,78 +83,6 @@
         "properties": {
           "value": {"type": "string", "minLength": 1},
           "reason": {"type": "string", "minLength": 1}
-        }
-      }
-    },
-    "forbidden_external_files": {
-      "type": "array",
-      "description": "Relative filenames/patterns that must not exist in an external distribution folder.",
-      "items": {"type": "string", "minLength": 1}
-    },
-    "rules": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["id", "pii_type", "name", "strategy", "must_hit", "must_pass"],
-        "additionalProperties": false,
-        "properties": {
-          "id": {"type": "string", "minLength": 1},
-          "pii_type": {"type": "string", "minLength": 1},
-          "name": {"type": "string", "minLength": 1},
-          "builtin": {
-            "type": "string",
-            "enum": [
-              "email",
-              "credit_card",
-              "ip",
-              "mac_address",
-              "url",
-              "local_path_unix",
-              "local_path_windows",
-              "kr_phone",
-              "kr_rrn"
-            ]
-          },
-          "pattern": {"type": "string", "minLength": 1},
-          "case_insensitive": {"type": "boolean"},
-          "strategy": {
-            "type": "string",
-            "enum": ["block", "redact", "mask", "hash"]
-          },
-          "placeholder": {"type": "string"},
-          "surfaces": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "frontmatter",
-                "prose",
-                "code_fenced",
-                "code_inline",
-                "table",
-                "link",
-                "html",
-                "pdf",
-                "docx_body",
-                "docx_meta"
-              ]
-            }
-          },
-          "allowlist": {
-            "type": "array",
-            "items": {"type": "string", "minLength": 1}
-          },
-          "fix": {"type": "string"},
-          "must_hit": {
-            "type": "array",
-            "minItems": 1,
-            "items": {"type": "string", "minLength": 1}
-          },
-          "must_pass": {
-            "type": "array",
-            "minItems": 1,
-            "items": {"type": "string"}
-          }
         }
       }
     }

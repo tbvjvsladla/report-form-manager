@@ -14,6 +14,6 @@ Full argument string: `$ARGUMENTS`
 
 ## Routing
 - No arguments or `list` → run `python3 -B scripts/rfm.py culture list` and report the active culture from `python3 -B scripts/rfm.py config`.
-- `init <slug>` → run `python3 -B scripts/rfm.py culture init <slug>` to scaffold `culture/local/<slug>/` (`brand_profile.json`, `domain_lexicon.json`, `publish_policy.json`, `report_guidelines.md`, `company_polish_rules.json`, `forms/report/form.json`, `assets/`, `styles/`).
+- `init <slug>` → run `python3 -B scripts/rfm.py culture init <slug>` to scaffold `culture/local/<slug>/` (`brand_profile.json`, `domain_lexicon.json`, `publish_policy.json`, `report_guidelines.md`, `company_polish_rules.json`, `forms/report/form.json`, `assets/`, `styles/`). It creates no `pii_policy.json`; `rfm.py pii add` does when the user registers the first private item.
 - `switch <slug|none>` → update `active_culture` inside the Git-excluded `configs/user_config.local.yaml` (never in tracked `configs/user_config.yaml`), then verify with `python3 -B scripts/rfm.py config`.
-- `show [slug]` → inspect `brand_profile.json`, `report_guidelines.md`, and `assets/` readiness for the active or named culture, and list its forms with `python3 -B scripts/rfm.py forms list --culture <slug>`.
+- `show [slug]` → inspect `brand_profile.json`, `report_guidelines.md`, and `assets/` readiness for the active or named culture, list its forms with `python3 -B scripts/rfm.py forms list --culture <slug>`, and show its matrix of private items with `python3 -B scripts/rfm.py pii show --culture <slug>`.

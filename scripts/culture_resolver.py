@@ -13,7 +13,6 @@ _TEMPLATE_MAP = {
     "publish_policy.example.json": "publish_policy.json",
     "report_guidelines.example.md": "report_guidelines.md",
     "company_polish_rules.example.json": "company_polish_rules.json",
-    "pii_policy.example.json": "pii_policy.json",
     "report_form.example.json": "forms/report/form.json",
 }
 
