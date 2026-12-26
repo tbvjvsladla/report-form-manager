@@ -540,35 +540,49 @@ class _FontJudge:
         self._asked = asked
         self.pdf_fonts = sorted(set(pdf_fonts))
         self._pdf_keys = {_font_key(name) for name in self.pdf_fonts}
-        files = sorted(fonts.glob(f"{_FONT_FAMILY}-*.ttf"))
-        self._faces = [glyph_outlines.TrueTypeFont(path) for path in files]
+        self._faces_by_family: dict[str, list[glyph_outlines.TrueTypeFont]] = {}
+        for path in sorted(fonts.glob("*.ttf")):
+            family_key = _font_key(path.stem.split("-", 1)[0])
+            self._faces_by_family.setdefault(family_key, []).append(glyph_outlines.TrueTypeFont(path))
         self._drawn: dict[str, glyph_outlines.Outline] = {}
-        self._matches: dict[tuple[str, str], bool] = {}
+        self._matches: dict[tuple[str, str, str], bool] = {}
 
     def accepts(self, letter: str, shapes: Iterable[str]) -> bool:
         """Return whether one of the drawn shapes is the letter in a font it was given.
 
-        Only the shapes of the bundled family are known. Another font counts as used when the
-        PDF names it.
+        The shapes of all bundled TrueType families (e.g. Pretendard, D2Coding) are matched
+        per requested family. Another font counts as used when the PDF names it.
         """
         for name in self._asked.get(letter, ()):
             key = _font_key(name)
-            if key.startswith(_font_key(_FONT_FAMILY)):
-                if any(self._is_bundled(letter, shape) for shape in shapes):
+            bundled = next(
+                ((fam_key, faces) for fam_key, faces in self._faces_by_family.items() if key.startswith(fam_key)),
+                None,
+            )
+            if bundled is not None:
+                fam_key, faces = bundled
+                if any(self._is_bundled(fam_key, faces, letter, shape) for shape in shapes):
                     return True
             elif any(used.startswith(key) for used in self._pdf_keys):
                 return True
         return False
 
-    def _is_bundled(self, letter: str, shape: str) -> bool:
-        if (letter, shape) not in self._matches:
+    def _is_bundled(
+        self,
+        fam_key: str,
+        faces: Sequence[glyph_outlines.TrueTypeFont],
+        letter: str,
+        shape: str,
+    ) -> bool:
+        cache_key = (fam_key, letter, shape)
+        if cache_key not in self._matches:
             if shape not in self._drawn:
                 self._drawn[shape] = glyph_outlines.read_svg_path(shape)
             drawn = self._drawn[shape]
-            self._matches[letter, shape] = any(
-                glyph_outlines.same_shape(face.outline(letter), drawn) for face in self._faces
+            self._matches[cache_key] = any(
+                glyph_outlines.same_shape(face.outline(letter), drawn) for face in faces
             )
-        return self._matches[letter, shape]
+        return self._matches[cache_key]
 
 
 def _font_key(name: str) -> str:

@@ -31,7 +31,7 @@ class TrueTypeFont:
     """The letter shapes of one TrueType file.
 
     Raises:
-        ValueError: The file has no `glyf` outlines or no format 12 character map.
+        ValueError: The file has no `glyf` outlines or no format 4/12 character map.
     """
 
     def __init__(self, path: Path) -> None:
@@ -44,25 +44,60 @@ class TrueTypeFont:
         if b"glyf" not in self._tables:
             raise ValueError(f"Not a TrueType font with glyf outlines: {path}")
         self._long_offsets = struct.unpack_from(">h", self._data, self._tables[b"head"] + 50)[0] == 1
-        self._groups = self._read_groups(path)
+        self._groups, self._format4 = self._read_cmap(path)
         self._outlines: dict[str, Outline] = {}
 
     def outline(self, character: str) -> Outline:
         """Return the contours of a character; empty when the font does not have it."""
         if character not in self._outlines:
-            code = ord(character)
-            glyph = next((first + code - start for start, end, first in self._groups if start <= code <= end), 0)
+            glyph = self._glyph_id(ord(character))
             self._outlines[character] = self._contours(glyph) if glyph else ()
         return self._outlines[character]
 
-    def _read_groups(self, path: Path) -> list[tuple[int, int, int]]:
+    def _glyph_id(self, code: int) -> int:
+        if self._groups is not None:
+            return next((first + code - start for start, end, first in self._groups if start <= code <= end), 0)
+        assert self._format4 is not None
+        if code > 0xFFFF:
+            return 0
+        for start, end, delta, range_offset, offset_pos in self._format4:
+            if start <= code <= end:
+                if range_offset == 0:
+                    return (code + delta) & 0xFFFF
+                glyph_pos = offset_pos + range_offset + 2 * (code - start)
+                raw = struct.unpack_from(">H", self._data, glyph_pos)[0]
+                return (raw + delta) & 0xFFFF if raw else 0
+        return 0
+
+    def _read_cmap(
+        self, path: Path
+    ) -> tuple[list[tuple[int, int, int]] | None, list[tuple[int, int, int, int, int]] | None]:
         cmap = self._tables[b"cmap"]
-        for index in range(struct.unpack_from(">H", self._data, cmap + 2)[0]):
-            table = cmap + struct.unpack_from(">I", self._data, cmap + 8 + 8 * index)[0]
+        subtables = [
+            cmap + struct.unpack_from(">I", self._data, cmap + 8 + 8 * index)[0]
+            for index in range(struct.unpack_from(">H", self._data, cmap + 2)[0])
+        ]
+        for table in subtables:
             if struct.unpack_from(">H", self._data, table)[0] == 12:
                 count = struct.unpack_from(">I", self._data, table + 12)[0]
-                return [struct.unpack_from(">III", self._data, table + 16 + 12 * group) for group in range(count)]
-        raise ValueError(f"The font has no format 12 character map: {path}")
+                groups = [struct.unpack_from(">III", self._data, table + 16 + 12 * group) for group in range(count)]
+                return groups, None
+        for table in subtables:
+            if struct.unpack_from(">H", self._data, table)[0] == 4:
+                seg_x2 = struct.unpack_from(">H", self._data, table + 6)[0]
+                seg_count = seg_x2 // 2
+                ends = struct.unpack_from(f">{seg_count}H", self._data, table + 14)
+                starts = struct.unpack_from(f">{seg_count}H", self._data, table + 16 + seg_x2)
+                deltas = struct.unpack_from(f">{seg_count}h", self._data, table + 16 + 2 * seg_x2)
+                range_base = table + 16 + 3 * seg_x2
+                offsets = struct.unpack_from(f">{seg_count}H", self._data, range_base)
+                segments = [
+                    (start, end, delta, rng_off, range_base + 2 * i)
+                    for i, (start, end, delta, rng_off) in enumerate(zip(starts, ends, deltas, offsets, strict=True))
+                    if not (start == 0xFFFF and end == 0xFFFF)
+                ]
+                return None, segments
+        raise ValueError(f"The font has no format 4 or format 12 character map: {path}")
 
     def _contours(self, glyph: int) -> Outline:
         loca = self._tables[b"loca"]
