@@ -10,10 +10,12 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+import kami_ko
 import pii_policy
 import pii_replace
 import pii_scan
 
+KAMI_KO = kami_ko.find_kami_ko({})
 NAME, HOME = "샘플상사", "/home/alice/work"
 
 
@@ -34,7 +36,7 @@ class PiiTest(unittest.TestCase):
             entry("home", "<작업 폴더>", format="local_path"),
             entry("partner", "[협력사]", "warn", values=["새벽상점"]),
         )
-        self.replacer = pii_replace.Replacer(self.policy, "external", "no-kami-ko", self.found)
+        self.replacer = pii_replace.Replacer(self.policy, "external", KAMI_KO, self.found)
 
     def load(self, *items: dict[str, Any]) -> pii_policy.Policy:
         path = self.folder / "pii_policy.json"
@@ -142,7 +144,7 @@ class PiiTest(unittest.TestCase):
     def test_spaces_and_lines_are_read_alike_in_the_matrix_and_in_a_text(self) -> None:
         code = {"pattern": r"^SEC-\d{4}$", "must_hit": ["SEC-1234"], "must_pass": ["SEC"]}
         policy = self.load(entry("name", "[고객사]", values=["Sample\u00a0 Trading"]), entry("code", "[번호]", **code))
-        replacer = pii_replace.Replacer(policy, "external", "no-kami-ko", self.found)
+        replacer = pii_replace.Replacer(policy, "external", KAMI_KO, self.found)
         text = "고객은 Sample\\ Trading이다.\n\n- SEC-1234\n"
         self.assertEqual(replacer.markdown(text, "a.md"), "고객은 &#91;고객사&#93;이다.\n\n- &#91;번호&#93;\n")
 

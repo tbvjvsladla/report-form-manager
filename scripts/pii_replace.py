@@ -1,8 +1,8 @@
 """Replace the blocked items of a PII matrix in copies of the sources of a document.
 
-A reader must see each replacement as it is registered, so it is written in the syntax of its place: with
-character references in Markdown, percent-encoded in an address, as it is in code. facts.json gets the same
-text as the manuscript shows, or kami-ko refuses the document.
+A reader must see each replacement as it is registered, so it is written in the syntax of its place. facts.json
+gets the same text as the manuscript shows, or kami-ko refuses the document; so each text that Pandoc reads in the
+manuscript is searched like a text of facts.json.
 
 A form program (writer or composer) reads Markdown in its own way and may not know character references. It
 gets a stand-in for each replacement, in which characters without a meaning take the place of "[", "<" and the
@@ -14,11 +14,11 @@ import base64
 import bisect
 import dataclasses
 import html
+import itertools
 import json
 import os
 import re
 import tempfile
-import urllib.parse
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import kami_ko
+import pii_markdown
 import pii_policy
 import pii_scan
 import pii_text
@@ -34,7 +35,6 @@ _Span = tuple[int, int]
 _Edit = tuple[int, int, str]  # Start and end in a text, and what takes the place.
 _Encode = Callable[[str], str]
 
-_PUNCTUATION = re.compile(r"[!-/:-@\[-`{-~]")
 _MERMAID_SIGNS = re.compile(r"""[\[\](){}<>|"*~&\\:;]""")
 _PRIVATE = 0xE000  # The first character that Unicode leaves without a meaning; it is as narrow as a sign.
 _NOT_IN_FILE_NAMES = re.compile(r'[/\\:*?"<>|\x00-\x1f\x7f]')
@@ -87,6 +87,8 @@ class Replacer:
             if _stand_in(item.replacement) != item.replacement
         ]
         self._stand_ins = {item.id for item in stand_in_items}
+        # Of an item without a cell for this document, and of a format that nobody registered, no rest is reported.
+        self._reported = dataclasses.replace(policy, items=tuple(blocked), unregistered_formats=())
         self._search = dataclasses.replace(policy, items=(*policy.items, *stand_in_items))
         self._writes_stand_ins = stand_ins
 
@@ -97,16 +99,14 @@ class Replacer:
 
         Without `file` the replacements are not recorded.
         """
-        return self._replaced_plain(text, str, file, lambda _: self.masked(where))
+        return self._replaced_plain(text, str, file, where)
 
     def file_name(self, text: str, file: str, where: str) -> str:
         """Returns a name for a file or folder; a replacement loses the characters that no name can hold."""
-        return self._replaced_plain(
-            text, lambda new: _NOT_IN_FILE_NAMES.sub("", new), file, lambda _: self.masked(where)
-        )
+        return self._replaced_plain(text, _as_file_name, file, where)
 
     def css(self, text: str, file: str | None, where: str) -> str:
-        return self._code(text, file, lambda _: self.masked(where), _css_string)
+        return self._replaced_plain(text, _css_string, file, where, borders=None)
 
     def data(self, value: Any, file: str | None, keep: Sequence[str] = (), where: str = "") -> Any:
         """Returns JSON data with its texts replaced.
@@ -121,7 +121,7 @@ class Replacer:
             if where.endswith(self.masked("extra_css")):
                 return self.css(value, file, where)
             if where.rpartition(".")[2] in _CODE_FIELDS:
-                return self._code(value, file, lambda _: self.masked(where))
+                return self._replaced_plain(value, str, file, where, borders=None)
             return self.text(value, file, where or "text")
         if isinstance(value, list):
             return [self.data(item, file, keep, where) for item in value]
@@ -141,12 +141,12 @@ class Replacer:
         texts = [run["text"] if isinstance(run, dict) else run for run in runs]
         places = self._chosen(pii_text.plain_readings(pii_text.Reading.of("".join(texts))), ())
         for place in places:
-            self._record(place, file, lambda _: self.masked(where))
+            self._record(place.item, file, self.masked(where))
         new_runs: list[Any] = []
         start = 0
         for run, text in zip(runs, texts):
             end = start + len(text)
-            new = _edited(
+            new = pii_markdown.edited(
                 text,
                 [
                     (max(place.start, start) - start, min(place.end, end) - start, new)
@@ -165,13 +165,14 @@ class Replacer:
         text: str,
         encode: _Encode,
         file: str | None,
-        where: Callable[[int], str],
+        where: str,
         borders: Sequence[int] | None = (),
     ) -> str:
+        """Returns a text without markup; with `borders` None it is code, which is searched line by line."""
         places = self._chosen(pii_text.plain_readings(pii_text.Reading.of(text)), borders)
         for place in places:
-            self._record(place, file, where)
-        return _edited(text, [(place.start, place.end, encode(self._new(place))) for place in places])
+            self._record(place.item, file, self.masked(where))
+        return pii_markdown.edited(text, [(place.start, place.end, encode(self._new(place))) for place in places])
 
     # --- Markdown ---------------------------------------------------------------------------------
 
@@ -182,60 +183,97 @@ class Replacer:
             source: The Markdown.
             file: Its name in the records.
             pictures: Copies the files that the source refers to; None to leave the references.
+
+        Raises:
+            ValueError: Pandoc cannot read the source, or a replacement cannot be written in it.
         """
         source = self._with_drawings(source, file)
-        references = list(pictures.references(source)) if pictures else []
-        for number in range(_PASSES):
-            done = [edit[:2] for edit in references]
-            edits = references + self._markdown_edits(source, file, done, is_first=number == 0)
-            references = []
-            if not edits:
-                break
-            source = _edited(source, edits)
-        return _quoted_front_matter(source)
+        page = pii_markdown.Page(kami_ko.pandoc(self._program), source)
+        changes = [
+            change
+            for number, unit in enumerate(page.units)
+            for change in self._changes(page, number, unit, file, pictures)
+        ]
+        written = pii_text.find_places(self._search, pii_text.plain_readings(pii_text.split_embedded(source)[0]))
+        written = [place for place in written if self._replaces(place.item.id)]
+        if not changes and not written:
+            return source
+        page.locate(((change.unit, change.start, change.end) for change in changes), map(_span, written))
+        self._record_left_in_page(page, changes, written, file)
+        unseen = self._longest(place for place in written if page.is_unseen(_span(place)))
+        # Nobody sees it, so it only has to be one word that is no sign.
+        edits = {(*_span(place), pii_markdown.percent(self._new(place))): place.item for place in unseen}
+        new_source, done = page.changed(changes, edits)
+        for item, line in done:
+            if item:
+                self._record(item, file, line)
+        return new_source
 
-    def _markdown_edits(self, source: str, file: str, done: Sequence[_Span], *, is_first: bool) -> list[_Edit]:
-        def where(position: int) -> str:
-            return _line(source, position)
+    def _changes(
+        self, page: pii_markdown.Page, number: int, unit: pii_markdown.Unit, file: str, pictures: _PictureFiles | None
+    ) -> Iterator[pii_markdown.Change]:
+        """Yields the changes of one text of a manuscript."""
+        name = pictures.copied(unit) if pictures else None
+        if name is not None:
+            path = unit.text.strip()
+            if name != _file_of(path):
+                yield pii_markdown.Change(number, unit.text.index(path), len(unit.text.rstrip()), name, is_written=True)
+            return
+        reading = pii_text.Reading.of(unit.text)
+        if unit.kind not in pii_markdown.SHOWN:
+            reading, _ = pii_text.split_embedded(unit.text)
+        if unit.kind == "html":
+            places = self._chosen(pii_text.markup_readings(reading), pii_text.block_borders(reading))
+            for (start, end, new), item in self._markup_edits(unit.text, reading, places):
+                yield pii_markdown.Change(number, start, end, new, is_written=True, item=item)
+        elif "mermaid" in unit.classes and not self._writes_stand_ins:
+            for place, new in self._mermaid(unit.text, lambda place: f"{page.lines(place)} of {file}"):
+                yield pii_markdown.Change(number, *_span(place), new, is_written=True, item=place.item)
+        else:
+            readings = list(pii_text.plain_readings(reading))
+            if unit.label:  # "password: ..." needs the name of the field, which stays.
+                label = [0] * len(unit.label)
+                readings.append(
+                    pii_text.Reading(unit.label + reading.text, [*label, *reading.starts], [*label, *reading.ends])
+                )
+            for place in self._chosen(readings, None if unit.kind in ("code", "tex") else ()):
+                if place.start < place.end:
+                    yield pii_markdown.Change(number, *_span(place), self._new(place), item=place.item)
 
-        edits: list[_Edit] = []
-        shadow = source
-        for start, end in done:
-            shadow = f"{shadow[:start]}{'x' * (end - start)}{shadow[end:]}"
-        for start, end, is_mermaid in _code_blocks(source):
-            shadow = f"{shadow[:start]}{pii_text.BREAK * (end - start)}{shadow[end:]}"
-            if any(start <= first < end for first, _ in done):
-                continue  # The path of a picture.
-            code = source[start:end]
-            replace = self._mermaid if is_mermaid and not self._writes_stand_ins else self._code
-            new = replace(code, file, lambda at, start=start: where(start + at))
-            if new != code:
-                edits.append((start, end, new))
+    def _record_left_in_page(
+        self,
+        page: pii_markdown.Page,
+        changes: Iterable[pii_markdown.Change],
+        written: Iterable[pii_text.Place],
+        file: str,
+    ) -> None:
+        """Records the rests of items that run over two texts, also with the signs that are written between them."""
+        shown = [number for number, unit in enumerate(page.units) if unit.kind in pii_markdown.SHOWN]
+        reading, borders, starts = _joined([page.units[number].text for number in shown])
+        offsets = dict(zip(shown, starts))
+        chosen = [
+            pii_text.Place(change.item, ((offsets[change.unit] + change.start, offsets[change.unit] + change.end),))
+            for change in changes
+            if change.item and change.unit in offsets
+        ]
+        over = pii_text.find_over_borders(self._reported, pii_text.plain_readings(reading), borders)
+        for place in written:
+            ends = page.ends_of(_span(place)) if place.item.id in self._blocked else None
+            if ends and ends[0][0] != ends[1][0] and ends[0][0] in offsets and ends[1][0] in offsets:
+                first, last = (offsets[unit] + position for unit, position in ends)
+                over.append(pii_text.Place(place.item, ((first, last + 1),)))
+        parts = []
+        for item, position in self._rests(reading, pii_text.united_places(over), chosen):
+            index = bisect.bisect_right(starts, position) - 1
+            word = re.compile(r"\w+").match(reading.text, position)
+            start = position - starts[index]
+            parts.append((item, (shown[index], start, start + len(word[0]))))
+        page.locate(part for _, part in parts)
+        for item, part in parts:
+            self.left.add(item, file, page.line_of(*part))
 
-        contexts = _MarkdownContexts(shadow)
-        reading, _ = pii_text.split_embedded(shadow)
-        borders = pii_text.block_borders(reading, markdown=True)
-        places = self._chosen(pii_text.markdown_readings(reading), borders)
-        if is_first:
-            self._record_left(reading, borders, places, file, where, markdown=True)
-        pairs = pii_text.paired_signs(reading, markdown=True) if places else []
-        rewritten: set[_Span] = set()
-        for place in places:
-            self._record(place, file, where)
-            address = contexts.automatic_link(place.start)
-            if address is None:
-                edits += self._with_pairs(shadow, place, pairs, contexts.encoder(place.start))
-            elif address not in rewritten:
-                rewritten.add(address)
-                edits.append((*address, self._automatic_link(source[address[0] + 1 : address[1] - 1])))
-        return _without_overlaps(edits)
-
-    def _code(self, code: str, file: str | None, where: Callable[[int], str], encode: _Encode = str) -> str:
-        """Returns code, which is searched line by line."""
-        return self._replaced_plain(code, encode, file, where, borders=None)
-
-    def _mermaid(self, code: str, file: str, where: Callable[[int], str]) -> str:
-        """Returns Mermaid that draws the replacements.
+    def _mermaid(self, code: str, where: Callable[[str], str]) -> list[tuple[pii_text.Place, str]]:
+        """Returns the places in Mermaid with what draws the replacements there.
 
         Mermaid as kami-ko reads it has no way to escape a sign: "]" ends the label of "A[...]", in quotes too.
         So the drawing decides. First each phrase becomes a plain word, which fits everywhere; this shows
@@ -248,15 +286,15 @@ class Replacer:
         """
         places = self._chosen(pii_text.plain_readings(pii_text.Reading.of(code)))
         if not places:
-            return code
+            return []
         for place in places:
-            self._record(place, file, where)
+            self.changed[place.item.id] = None
         prefix = "hidden"
         while prefix in code:
             prefix += "x"
 
         def written(news: Sequence[str]) -> str:
-            return _edited(code, [(place.start, place.end, new) for place, new in zip(places, news)])
+            return pii_markdown.edited(code, [(place.start, place.end, new) for place, new in zip(places, news)])
 
         # An id that comes twice must stay one id, so equal phrases get one word where the picture needs it.
         phrases = [code[place.start : place.end] for place in places]
@@ -287,7 +325,7 @@ class Replacer:
             drawing = draws(news)
             if drawing is None:
                 raise ValueError(
-                    f"Mermaid cannot draw a replacement in the picture at {where(0)} of {file}; "
+                    f"Mermaid cannot draw a replacement in the picture at {where(phrases[0])}; "
                     "give the node or participant a label, or write the picture without the phrase"
                 )
             for word in dict.fromkeys(plain):
@@ -296,17 +334,10 @@ class Replacer:
                 if better is not None:
                     news, drawing = tried, better
         self._mermaid_drawings[self._draw_mermaid(code)] = drawing
-        return written(news)
+        return list(zip(places, news))
 
     def _draw_mermaid(self, code: str) -> str:
-        # Mermaid ignores the space before a line, and Pandoc takes away the signs of a quote.
-        return self._drawn("mermaid", "drawing.mmd", re.sub(r"^[ \t>]+", "", code, flags=re.MULTILINE))
-
-    def _automatic_link(self, address: str) -> str:
-        """Returns <address> as a link whose text and target are written in different ways."""
-        text = _references(self.text(address))
-        target = self._replaced_plain(address, _percent, None, lambda _: "")
-        return f"[{text}]({target})" if re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", target) else text
+        return self._drawn("mermaid", "drawing.mmd", code)
 
     # --- HTML and SVG -----------------------------------------------------------------------------
 
@@ -326,21 +357,34 @@ class Replacer:
                     start, end = match.span("path")
                     shadow = f"{shadow[:start]}{'x' * (end - start)}{shadow[end:]}"
             reading, _embedded = pii_text.split_embedded(shadow)
-            borders = pii_text.block_borders(reading, markdown=False)
+            borders = pii_text.block_borders(reading)
             places = self._chosen(pii_text.markup_readings(reading), borders)
             if number == 0:
-                self._record_left(reading, borders, places, file, lambda at, source=source: _line(source, at))
+                over = pii_text.find_over_borders(self._reported, pii_text.markup_readings(reading), borders)
+                for item, position in self._rests(next(pii_text.markup_readings(reading)), over, places):
+                    self.left.add(item, file, _line(source, position))
             if not places:
                 break
-            pairs = pii_text.paired_signs(reading, markdown=False)
-            tags = _Tags(source)
-            edits: list[_Edit] = []
             for place in places:
-                self._record(place, file, lambda position, source=source: _line(source, position))
-                encode = tags.encoder(place.start) or (lambda new: html.escape(new, quote=False))
-                edits += self._with_pairs(source, place, pairs, encode)
-            source = _edited(source, _without_overlaps(edits))
+                self._record(place.item, file, _line(source, place.start))
+            source = pii_markdown.edited(source, [edit for edit, _ in self._markup_edits(source, reading, places)])
         return source
+
+    def _markup_edits(
+        self, source: str, reading: pii_text.Reading, places: Iterable[pii_text.Place]
+    ) -> list[tuple[_Edit, pii_policy.Item | None]]:
+        """Returns the edits of HTML or SVG for some places, with the item that each one replaces."""
+        pairs = pii_text.tag_pairs(reading)
+        tags = _Tags(source)
+        edits: list[tuple[_Edit, pii_policy.Item | None]] = []
+        for place in places:
+            encode = tags.encoder(place.start) or (lambda new: html.escape(new, quote=False))
+            edits += self._with_pairs(source, place, pairs, encode)
+        kept: list[tuple[_Edit, pii_policy.Item | None]] = []
+        for edit, item in sorted(edits, key=lambda entry: entry[0]):
+            if not kept or kept[-1][0][1] <= edit[0]:  # The next pass finds what overlaps.
+                kept.append((edit, item))
+        return kept
 
     def _with_drawings(self, source: str, file: str) -> str:
         """Replaces what is inside the generated pictures and the data addresses of a text."""
@@ -365,7 +409,7 @@ class Replacer:
                     yield inner.start, inner.end, f"data:{inner.media_type};base64,{data}"
 
         new_source = _GENERATED.sub(redrawn, source)
-        return _edited(new_source, embedded_edits(new_source))
+        return pii_markdown.edited(new_source, embedded_edits(new_source))
 
     def _draw(self, command: str, spec: dict[str, Any]) -> str:
         return self._drawn(command, "spec.json", json.dumps(spec, ensure_ascii=False)).rstrip("\n")
@@ -395,10 +439,7 @@ class Replacer:
         source = read_text(manuscript)
         files = _PictureFiles(self, manuscript.parent, folder)
         text = self.markdown(source, self.masked(manuscript.name), files)
-        name = self._replaced_plain(
-            manuscript.name, lambda new: _NOT_IN_FILE_NAMES.sub("", new), None, lambda _: ""
-        )
-        copy = folder / name
+        copy = folder / self._replaced_plain(manuscript.name, _as_file_name, None, "")
         write_text(copy, text)
         for name in ("facts.json", "content.json"):
             if (manuscript.parent / name).is_file():
@@ -492,10 +533,12 @@ class Replacer:
             places = pii_text.find_places(self._search, readings)
         else:
             places = pii_text.find_in_blocks(self._search, readings, borders)
-        blocked = [place for place in places if self._replaces(place.item.id)]
+        return self._longest(place for place in places if self._replaces(place.item.id))
+
+    def _longest(self, places: Iterable[pii_text.Place]) -> list[pii_text.Place]:
         chosen: list[pii_text.Place] = []
         rank = {item.id: number for number, item in enumerate(self._search.items)}
-        for place in sorted(blocked, key=lambda place: (place.start - place.end, rank[place.item.id])):
+        for place in sorted(places, key=lambda place: (place.start - place.end, rank[place.item.id])):
             if all(place.end <= other.start or other.end <= place.start for other in chosen):
                 chosen.append(place)
         return sorted(chosen, key=lambda place: place.start)
@@ -506,37 +549,21 @@ class Replacer:
     def _new(self, place: pii_text.Place) -> str:
         return _stand_in(place.item.replacement) if self._writes_stand_ins else place.item.replacement
 
-    def _record(self, place: pii_text.Place, file: str | None, where: Callable[[int], str]) -> None:
-        if place.item.id not in self._blocked:
+    def _record(self, item: pii_policy.Item, file: str | None, where: str) -> None:
+        if item.id not in self._blocked:
             return
-        self.changed[place.item.id] = None
+        self.changed[item.id] = None
         if file is not None:
-            self.found.add(place.item, file, where(place.start))
+            self.found.add(item, file, where)
 
-    def _record_left(
-        self,
-        source: pii_text.Reading,
-        borders: Sequence[int],
-        chosen: Sequence[pii_text.Place],
-        file: str,
-        where: Callable[[int], str],
-        *,
-        markdown: bool = False,
-    ) -> None:
-        """Records what stays of the items that run over two blocks, unless the finished document still shows the item.
+    def _rests(
+        self, shown: pii_text.Reading, over: Iterable[pii_text.Place], chosen: Sequence[pii_text.Place]
+    ) -> Iterator[tuple[pii_policy.Item, int]]:
+        """Yields the items that run over two blocks and stay in part, and where in the source their rest starts.
 
-        "Name | Title" can lose the title and keep the name, which nothing finds alone.
+        "Name | Title" can lose the title and keep the name, which nothing finds alone. An item that the finished
+        document still shows is left out, because the check of the finished files finds it.
         """
-        policy = dataclasses.replace(
-            self._policy,
-            items=tuple(item for item in self._policy.items if item.id in self._blocked),
-            unregistered_formats=(),
-        )
-        readings = pii_text.text_readings(source) if markdown else pii_text.markup_readings(source)
-        over = pii_text.find_over_borders(policy, readings, borders)
-        if not over:
-            return
-        shown = pii_text.shown(source, markdown=markdown)
         for place in over:
             rest: list[int] = []
             pieces: list[str] = []
@@ -553,51 +580,39 @@ class Replacer:
                     pieces.append(new.item.replacement)
                 last = new
             text = pii_policy.as_read("".join(pieces).replace(pii_text.BREAK, "\n"))
-            if rest and all(hit.item.id != place.item.id for hit in pii_policy.find(policy, text)):
-                self.left.add(place.item, file, where(rest[0]))
+            if rest and all(hit.item.id != place.item.id for hit in pii_policy.find(self._reported, text)):
+                yield place.item, rest[0]
 
     def _record_left_in_list(self, value: Any, file: str, where: str) -> None:
-        """Does the same for the texts of a list in facts.json, such as the cells of a table."""
+        """Records the rests in the texts of a list in facts.json, such as the cells of a table."""
         texts = list(_texts(value)) if isinstance(value, list) else []
         if len(texts) < 2:
             return
-        reading = pii_text.Reading.of(pii_text.BREAK.join(texts))
-        ends = [match.start() for match in re.finditer(pii_text.BREAK, reading.text)]
-        borders = [side for end in ends for side in (end, end + 1)]
+        reading, borders, _ = _joined(texts)
         chosen = self._chosen(pii_text.plain_readings(reading), borders)
-        self._record_left(reading, borders, chosen, file, lambda _: where)
+        over = pii_text.find_over_borders(self._reported, pii_text.plain_readings(reading), borders)
+        for item, _ in self._rests(reading, over, chosen):
+            self.left.add(item, file, where)
 
     def _with_pairs(
-        self, source: str, place: pii_text.Place, pairs: Sequence[pii_text.Pair], encode: _Encode
-    ) -> Iterator[_Edit]:
-        """Yields the edits for one place, so that no sign loses the one it belongs to.
+        self, source: str, place: pii_text.Place, pairs: Sequence[tuple[_Span, _Span]], encode: _Encode
+    ) -> Iterator[tuple[_Edit, pii_policy.Item | None]]:
+        """Yields the edits for one place in HTML, so that no tag loses the one it belongs to.
 
-        A sign inside the place whose partner is outside stays: "**A**B" becomes "**[AB]**".
+        A tag inside the place whose partner is outside stays: "<b>A</b>B" becomes "<b>[AB]</b>".
         """
 
-        def inside(sign: _Span) -> bool:
-            return place.start <= sign[0] and sign[1] <= place.end
+        def inside(tag: _Span) -> bool:
+            return place.start <= tag[0] and tag[1] <= place.end
 
-        openers = sorted((p for p in pairs if inside(p.opener) and not inside(p.closer)), key=lambda p: p.opener)
-        closers = sorted((p for p in pairs if inside(p.closer) and not inside(p.opener)), key=lambda p: p.closer)
-        around = [p for p in pairs if p.opener[1] <= place.start and place.end <= p.closer[0]]
-        before = after = ""
-        if openers:
-            # "*A*~~B C~~" cannot hold the new text on both sides. It goes to the second pair, and the
-            # first one is dropped when nothing else is in it.
-            signs = [p.opener for p in pairs]
-            for pair in closers:
-                if _is_only_signs(source, pair.opener[1], place.start, signs):
-                    yield *pair.opener, ""
-                else:
-                    before += source[slice(*pair.closer)]
-            before += "".join(source[slice(*pair.opener)] for pair in openers)
-        else:
-            after = "".join(source[slice(*pair.closer)] for pair in closers)
-            around += closers
-        if any(pair.kind == "code" for pair in (*around, *openers)):
-            encode = str
-        yield place.start, place.end, f"{before}{encode(self._new(place))}{after}"
+        openers = sorted(opener for opener, closer in pairs if inside(opener) and not inside(closer))
+        closers = sorted((closer, opener) for opener, closer in pairs if inside(closer) and not inside(opener))
+        before = "".join(source[slice(*opener)] for opener in openers)
+        after = "".join(source[slice(*closer)] for closer, _ in closers)
+        if openers and closers:
+            # "<i>A</i><s>B C</s>" cannot hold the new text on both sides. It goes to the second pair.
+            before, after = after + before, ""
+        yield (place.start, place.end, f"{before}{encode(self._new(place))}{after}"), place.item
 
 
 # --- Small helpers -------------------------------------------------------------------------------
@@ -616,19 +631,19 @@ def _write_json(path: Path, value: Any) -> None:
     write_text(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
 
 
-def _edited(text: str, edits: Iterable[_Edit]) -> str:
-    for start, end, new in sorted(edits, reverse=True):
-        text = f"{text[:start]}{new}{text[end:]}"
-    return text
+def _as_file_name(text: str) -> str:
+    return _NOT_IN_FILE_NAMES.sub("", text)
 
 
-def _without_overlaps(edits: Iterable[_Edit]) -> list[_Edit]:
-    """Leaves out what overlaps an earlier edit; the next pass finds it again."""
-    kept: list[_Edit] = []
-    for edit in sorted(edits):
-        if not kept or kept[-1][1] <= edit[0]:
-            kept.append(edit)
-    return kept
+def _span(place: pii_text.Place) -> _Span:
+    return place.start, place.end
+
+
+def _joined(texts: Sequence[str]) -> tuple[pii_text.Reading, list[int], list[int]]:
+    """Returns texts as one reading, the borders between them, and where each one starts."""
+    starts = [0, *itertools.accumulate(len(text) + len(pii_text.BREAK) for text in texts)][:-1]
+    borders = [side for start in starts[1:] for side in (start - 1, start)]
+    return pii_text.Reading.of(pii_text.BREAK.join(texts)), borders, starts
 
 
 def _line(text: str, position: int) -> str:
@@ -637,9 +652,10 @@ def _line(text: str, position: int) -> str:
 
 def _stand_in(replacement: str) -> str:
     """Returns the replacement with private characters for its signs, and spaces at which no line breaks."""
-    if not _PUNCTUATION.search(replacement):
+    if not pii_markdown.PUNCTUATION.search(replacement):
         return replacement
-    return _PUNCTUATION.sub(lambda match: chr(ord(match.group()) + _PRIVATE), replacement).replace(" ", "\u00a0")
+    signs = pii_markdown.PUNCTUATION.sub(lambda match: chr(ord(match.group()) + _PRIVATE), replacement)
+    return signs.replace(" ", "\u00a0")
 
 
 def readable(message: str) -> str:
@@ -665,30 +681,9 @@ def _texts(value: Any) -> Iterator[str]:
             yield from _texts(item)
 
 
-def _is_only_signs(source: str, start: int, end: int, signs: Sequence[_Span]) -> bool:
-    inside = sum(last - first for first, last in signs if start <= first and last <= end)
-    return inside == end - start
-
-
-# --- Writing a replacement in the syntax of its place --------------------------------------------
-
-
-def _references(text: str) -> str:
-    # A backslash would not do: kami-ko reads "\[" as the start of a formula.
-    return _PUNCTUATION.sub(lambda match: f"&#{ord(match.group())};", text)
-
 
 def _references_without_spaces(text: str) -> str:
-    return _references(text).replace(" ", "&#32;")
-
-
-def _percent(text: str) -> str:
-    return urllib.parse.quote(text, safe="")
-
-
-def _identifier(text: str) -> str:
-    """Returns the text as Pandoc writes it in the identifier of a heading."""
-    return re.sub(r"\s+", "-", re.sub(r"[^\w\s.-]", "", text)).lower()
+    return pii_markdown.references(text).replace(" ", "&#32;")
 
 
 def _wide(text: str) -> str:
@@ -738,148 +733,13 @@ class _Tags:
         if attribute is None:
             return html.escape
         if attribute[1].rpartition(":")[2].lower() in _ADDRESS_ATTRIBUTES:
-            return _percent
+            return pii_markdown.percent
         return html.escape if attribute[2] or attribute[3] else _references_without_spaces
 
 
-# --- Where a place in Markdown is ----------------------------------------------------------------
-
-_FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n.*?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|\Z)", re.DOTALL)
-_FENCED = re.compile(
-    r"^(?P<lead>[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?)(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})(?P<info>[^\n]*)\n"
-    r"(?P<code>.*?)(?:^[ \t>]*(?P=fence)[`~]*[ \t]*\r?$|\Z)",
-    re.MULTILINE | re.DOTALL,
-)
-_CODE_ATTRIBUTE = re.compile(
-    r"""\.(?P<class>[^\s{}]+)|class=(?P<classes>"[^"]*"|'[^']*'|[^\s{}]+)|[^\s{}=]+(?:=(?:"[^"]*"|'[^']*'|[^\s{}]*))?"""
-)
-_INDENTED_LINE = r"(?: {4}|\t)[^\n]*\S[^\n]*(?:\n|\Z)"
-_INDENTED = re.compile(rf"^{_INDENTED_LINE}(?:(?:[ \t]*\n)*{_INDENTED_LINE})*", re.MULTILINE)
-_LIST_ITEM = re.compile(r"[ \t]*(?:[-*+:~]|\(?(?:\d+|[A-Za-z#@]\w*)[.)]|\[\^[^\]]+\]:)[ \t]")
-_MATH = re.compile(
-    r"(?<!\\)\$\$.+?\$\$|(?<![\\$])\$(?=[^\s$])[^$\n]*?(?<=[^\s\\])\$(?!\d)|\\\(.+?\\\)|\\\[.+?\\\]"
-    r"|\\begin\{(\w+\*?)\}.*?\\end\{\1\}",
-    re.DOTALL,
-)
-_DESTINATION = r"(?:<[^<>\n]*>|(?:[^()\n]|\([^()\n]*\))*?)"
-_LINK_TARGET = re.compile(rf"""\]\([ \t]*(?P<target>{_DESTINATION})(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)""")
-_LINK_DEFINITION = re.compile(r"^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*\n?[ \t]*(?P<target><[^<>\n]*>|\S+)", re.MULTILINE)
-_AUTOMATIC_LINK = re.compile(r"<(?:(?:[A-Za-z][A-Za-z0-9+.-]*://|mailto:|tel:)[^<>\s]+|[^<>\s@]+@[^<>\s@]+)>")
-# After a link, a picture or code, and at the end of a heading or the start of a block.
-_BRACES = re.compile(
-    r"(?<=[\])`])\{[^{}\n]*\}|^(?:#{1,6}[ \t]|[ \t>]*:{3,})[^\n]*?(\{[^{}\n]*\})[ \t]*$", re.MULTILINE
-)
-_NOTE_LABEL = re.compile(r"\[\^[^\]\s]+\]")
-_PICTURE = re.compile(
-    rf"""!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\([ \t]*(?P<target>{_DESTINATION})(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)"""
-)
-_PICTURE_SUFFIXES = {".svg", ".png", ".jpg", ".jpeg", ".webp"}
-
-
-def _front_matter_end(source: str) -> int:
-    match = _FRONT_MATTER.match(source)
-    return match.end() if match else 0
-
-
-def _code_blocks(source: str) -> Iterator[tuple[int, int, bool]]:
-    """Yields the start and end of the content of each code block, and whether it is Mermaid."""
-    position = _front_matter_end(source)
-    for match in _FENCED.finditer(source, position):
-        yield from _indented_blocks(source, position, match.start())
-        yield *match.span("code"), "mermaid" in _classes(match["info"])
-        position = match.end()
-    yield from _indented_blocks(source, position, len(source))
-
-
-def _classes(info: str) -> set[str]:
-    """Returns the classes that Pandoc gives a code block, by which kami-ko knows a picture: "a {.b class=c}"."""
-    name, _, attributes = info.lower().partition("{")
-    classes = {name.strip()}
-    for part in _CODE_ATTRIBUTE.finditer(attributes):
-        classes.update([part["class"]] if part["class"] else (part["classes"] or "").strip("\"'").split())
-    return classes
-
-
-def _indented_blocks(source: str, start: int, end: int) -> Iterator[tuple[int, int, bool]]:
-    """Yields the indented code blocks between two positions. In a list the same lines are text."""
-    for match in _INDENTED.finditer(source, start, end):
-        lines = source[start : match.start()].splitlines()
-        if lines and lines[-1].strip():
-            continue  # The lines continue a paragraph.
-        outer = next((line for line in reversed(lines) if line.strip() and not re.match(r" {4}|\t", line)), "")
-        if not _LIST_ITEM.match(outer) and not re.match(r" {2,}", outer):
-            yield *match.span(), False
-
-
-class _MarkdownContexts:
-    """The parts of a Markdown text in which a text is not written with character references."""
-
-    def __init__(self, text: str) -> None:
-        self._text = text
-        self._tags = _Tags(text)
-        self._automatic = [match.span() for match in _AUTOMATIC_LINK.finditer(text)]
-        self._math = [match.span() for match in _MATH.finditer(text)]
-        targets = (*_LINK_TARGET.finditer(text), *_LINK_DEFINITION.finditer(text))
-        self._targets = [match.span("target") for match in targets]
-        self._braces = [match.span(match.lastindex or 0) for match in _BRACES.finditer(text)]
-        self._labels = [match.span() for match in _NOTE_LABEL.finditer(text)]
-
-    def automatic_link(self, position: int) -> _Span | None:
-        """Returns where the <address> at a position starts and ends."""
-        return _around(self._automatic, position)
-
-    def encoder(self, position: int) -> _Encode:
-        target = _around(self._targets, position)
-        if target:
-            # An address inside the document names a heading.
-            is_heading = self._text[target[0] : target[0] + 1] == "#"
-            return _identifier if is_heading else _percent
-        if _around(self._labels, position):
-            return _identifier
-        braces = _around(self._braces, position)
-        if braces:
-            is_quoted = self._text.count('"', braces[0], position) % 2
-            return _references if is_quoted else _identifier
-        if _around(self._math, position):
-            return str
-        return self._tags.encoder(position) or _references
-
-
-def _around(spans: Iterable[_Span], position: int) -> _Span | None:
-    return next((span for span in spans if span[0] <= position < span[1]), None)
-
-
-# "key: value", "- value" or "- key: value", with the lines that continue the value.
-_ENTRY = re.compile(
-    r"^(?P<before>(?P<indent>[ \t]*)(?:(?:-[ \t]+)+(?:[\w.-]+:[ \t]+)?|[\w.-]+:[ \t]+))"
-    r"(?:(?P<block>[|>][+-]?\d*[ \t]*\r?\n(?:(?P=indent)[ \t]+\S[^\n]*\n|[ \t]*\r?\n)*)"
-    r"|(?P<value>[^\s#][^\r\n]*(?:\r?\n[ \t]+(?!-[ \t]|[\w.-]+:(?:[ \t]|\r?$))[^\s][^\r\n]*)*))",
-    re.MULTILINE,
-)
-
-
-def _quoted_front_matter(source: str) -> str:
-    """Quotes the values that now start with a character reference, because "&" is a sign of YAML there."""
-    end = _front_matter_end(source)
-
-    def quoted(entry: re.Match[str]) -> str:
-        value = entry["value"] or ""
-        if value.startswith("["):
-            value = re.sub(r"([\[,]\s*)(&#\d+;[^,\]]*)", lambda part: part[1] + _yaml_text(part[2].rstrip()), value)
-        elif value.startswith("&#"):
-            value = _yaml_text(re.sub(r"[ \t]+#[^\n]*\Z", "", value).rstrip())
-        else:
-            return entry.group()
-        return f"{entry['before']}{value}"
-
-    return _ENTRY.sub(quoted, source[:end]) + source[end:]
-
-
-def _yaml_text(text: str) -> str:
-    return '"{}"'.format(text.replace("\\", "\\\\").replace('"', '\\"'))
-
-
 # --- The pictures of a manuscript ----------------------------------------------------------------
+
+_PICTURE_SUFFIXES = {".svg", ".png", ".jpg", ".jpeg", ".webp"}
 
 
 class _PictureFiles:
@@ -896,25 +756,14 @@ class _PictureFiles:
         self._target = target
         self._names: dict[Path, str] = {}
 
-    def references(self, manuscript: str) -> Iterator[_Edit]:
-        """Copies every file that the manuscript refers to, and yields the edits that name the copies."""
-        for match in _FENCED.finditer(manuscript, _front_matter_end(manuscript)):
-            path = match["code"].strip(" \t\r\n>")
-            if "kami-visual" in _classes(match["info"]) and (self._source / path).is_file():
-                start = match.start("code") + match["code"].index(path)
-                new = self._copied(self._source / path, self._copy_contract)
-                if new != path:
-                    yield start, start + len(path), new
-        code = [(start, end) for start, end, _ in _code_blocks(manuscript)]
-        for pattern in (_PICTURE, _LINK_DEFINITION):
-            for match in pattern.finditer(manuscript):
-                path = self._source / _file_of(match["target"])
-                if path.suffix.lower() not in _PICTURE_SUFFIXES or not path.is_file():
-                    continue
-                if not _around(code, match.start()):
-                    new = self._copied(path, self._copy_picture)
-                    if new != _file_of(match["target"]):
-                        yield *match.span("target"), new
+    def copied(self, unit: pii_markdown.Unit) -> str | None:
+        """Copies the file that a text of the manuscript names for kami-ko, and returns the path of the copy."""
+        path = self._source / _file_of(unit.text.strip())
+        if "kami-visual" in unit.classes and path.is_file():
+            return self._copied(path, self._copy_contract)
+        if unit.kind == "picture" and path.suffix.lower() in _PICTURE_SUFFIXES and path.is_file():
+            return self._copied(path, self._copy_picture)
+        return None
 
     def _copied(self, path: Path, copy: Callable[[Path, Path], None]) -> str:
         """Copies a file once, and returns the path of the copy from the folder of the manuscript.
@@ -957,5 +806,4 @@ class _PictureFiles:
 
 def _file_of(target: str) -> str:
     """Returns the path that kami-ko opens for the target of a picture."""
-    path = html.unescape(re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", target.strip().strip("<>")))
-    return path.replace("%20", " ").removeprefix("file://")
+    return target.replace("%20", " ").removeprefix("file://")
