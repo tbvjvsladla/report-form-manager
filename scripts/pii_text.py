@@ -299,7 +299,7 @@ def _normalized(reading: Reading) -> Reading:
 # --- Reading Markdown, data and code -------------------------------------------------------------
 
 # The end of a heading, which only stands after an empty line, and an empty line.
-_BLOCK_ENDS = re.compile(r"(?:\A|(?<=\n\n)|(?<=---\n))#{1,6}[ \t][^\n]*(\n)|(\n[ \t\r]*\n)")
+_BLOCK_ENDS = re.compile(r"(?:\A|(?<=\n\n)|(?<=---\n))#{1,6}[ \t][^\n\ufffc]*(\n)|(\n[ \t\r]*\n)")
 _ESCAPES = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|([\"\\/bfnrt]))")
 _ESCAPED = {"b": " ", "f": "\n", "n": "\n", "r": "\n", "t": "\t"}
 _CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)[^\ufffc]*?(?<!`)(\1)(?!`)")
@@ -307,8 +307,7 @@ _LINK = re.compile(
     r"(!?\[)(?:[^\[\]\ufffc]|\[[^\[\]\ufffc]*\])*"
     r"(\](?:\((?:[^()\ufffc]|\([^()\ufffc]*\))*\)|\[[^\[\]\ufffc]*\]|\{[^{}\ufffc]*\}))"
 )
-# Pandoc also reads "\ " as a space and a backslash at the end of a line as a line break.
-_EMPHASIS = re.compile(r"\\([!-/:-@\[-`{-~ \n])|\*+|_+|~+|\ufffc")
+_EMPHASIS = re.compile(r"\*+|_+|~+|\ufffc")
 
 # How Pandoc reads the start of a line, with the extensions that kami-ko gives it.
 _ITEM = re.compile(r"([ \t]*)(?:[-*+]|#\.|\(?(?:\d{1,9}|[a-z])\)|(?:\d{1,9}|[a-z])\.|[A-Z]\.(?=[ \t]{2}))(?:[ \t]+|\Z)")
@@ -323,7 +322,7 @@ _LINE = re.compile(r"[ \t]*(?:([-*_])[ \t]*(?:\1[ \t]*){2,}|(?:`{3,}|~{3,}|:{3,}
 _LINE_OF_VERSE = re.compile(r"\|(?:[ \t]|\Z)")
 _TABLE_RULE = re.compile(r"[ \t]*(?=[^|+]*[|+])[|+]?[ \t]*:?-+:?[ \t]*(?:[|+][ \t]*:?-+:?[ \t]*)*[|+]?\s*")
 _GRID = re.compile(r"[ \t]*\+(?:[-=:]+\+)+\s*")
-_CELL_BORDER = re.compile(r"(`+).*?\1|\\.|(\|)")  # Not in code and not escaped.
+_CELL_BORDER = re.compile(r"(`+).*?\1|(\|)")  # Not in code.
 _FIELD = re.compile(
     r"[ \t]*(?:(?:-[ \t]+)+(?:[\w.-]+:(?:[ \t]+|\Z))?|[\w.-]+:(?:[ \t]+|\Z)|-\Z)[\"']?(?:[|>][-+\d]*\s*\Z)?"
 )
@@ -332,10 +331,19 @@ _FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n.*?\n(?:---|\.\.\.)(?=\s|\ufffc|\Z)
 
 
 def text_readings(text: Reading) -> Iterator[Reading]:
-    """Yields the readings of Markdown, data or code: as it is written, and as a reader sees it."""
+    """Yields the readings of a text that may be Markdown, data or code: as it is written, and as a reader sees it."""
     for variant in plain_readings(_with_blocks_apart(text)):
         yield variant
         yield from markup_readings(variant, markdown=True)
+
+
+def markdown_readings(text: Reading) -> Iterator[Reading]:
+    """Yields the readings of Markdown for Pandoc: what each of its parts says, read like a text without markup.
+
+    How it is written is no reading: "**/home/me**에" would show an address that facts.json does not hold.
+    """
+    for part in markup_readings(text, markdown=True, with_marks=False):
+        yield from plain_readings(part)
 
 
 def plain_readings(text: Reading) -> Iterator[Reading]:
@@ -354,8 +362,8 @@ def _unescaped(match: re.Match[str]) -> str:
     return chr(int(code, 16)) if code else _ESCAPED.get(char, char)
 
 
-def _without_markdown(text: Reading) -> tuple[Reading, list[Pair]]:
-    """Takes away the signs in a line of Markdown that a reader does not see, and returns those that belong together."""
+def _without_markdown(text: Reading) -> tuple[Reading, Reading, list[Pair]]:
+    """Returns Markdown without the signs that a reader does not see, only its addresses, and the pairs of its signs."""
     pairs: list[Pair] = []
     spans = list(_CODE_SPAN.finditer(text.text))
     pairs += [_pair(text, "code", match.span(1), match.span(2)) for match in spans]
@@ -363,6 +371,9 @@ def _without_markdown(text: Reading) -> tuple[Reading, list[Pair]]:
 
     # The alternative text of a picture is not part of the sentence around it.
     links = list(_LINK.finditer(text.text))
+    ends = [0, *(match.end() for match in links)]
+    between = zip(ends, [*(match.start(2) for match in links), len(text.text)])
+    addresses = text.edited((start, end, BREAK) for start, end in between if start < end)
     pairs += [_pair(text, "link", match.span(1), match.span(2)) for match in links]
     text = text.edited(
         (*match.span(group), BREAK if match.group(1) == "![" else "") for match in links for group in (1, 2)
@@ -370,7 +381,7 @@ def _without_markdown(text: Reading) -> tuple[Reading, list[Pair]]:
 
     edits, emphasis = _emphasis_edits(text.text)
     pairs += [_pair(text, "emphasis", *spans) for spans in emphasis]
-    return text.edited(edits), pairs
+    return text.edited(edits), addresses, pairs
 
 
 @dataclasses.dataclass
@@ -541,7 +552,7 @@ def _pair(text: Reading, kind: str, opener: tuple[int, int], closer: tuple[int, 
 
 
 def _emphasis_edits(text: str) -> tuple[list[_Edit], list[tuple[tuple[int, int], tuple[int, int]]]]:
-    """Removes the pairs of emphasis signs of each block, and the backslash of escaped signs.
+    """Removes the pairs of emphasis signs of each block.
 
     Returns:
         The edits, and where the two signs of each pair stand.
@@ -551,9 +562,6 @@ def _emphasis_edits(text: str) -> tuple[list[_Edit], list[tuple[tuple[int, int],
     openers: dict[str, list[tuple[int, int]]] = {}
     for match in _EMPHASIS.finditer(text):
         start, end = match.span()
-        if match.group(1):
-            edits.append((start, end, match.group(1)))
-            continue
         if match.group() == BREAK:
             openers = {}
             continue
@@ -582,6 +590,17 @@ MARKUP = re.compile(
     |<[?!][^>]*>""",
     re.VERBOSE | re.DOTALL | re.IGNORECASE,
 )
+# Code and tags know no escapes. Pandoc also reads "\ " as a space and a backslash at the end of a line as a break.
+_ESCAPED_SIGN = re.compile(
+    rf"""\\(?:(?P<sign>[!-/:-@\[-`{{-~ ])|(?=\n|\ufffc|\Z))
+    |(?P<fence>`+)(?!`)[^\ufffc]*?(?<!`)(?P=fence)(?!`)
+    |`+
+    |{MARKUP.pattern}""",
+    MARKUP.flags,
+)
+# An escaped sign is read as a private character until all other signs are read, so that it is none of them.
+_SIGN = 0xF0000
+_SIGNS = {_SIGN + code: chr(code) for code in range(0x80)}
 # Every other element is part of the line it stands in.
 _BLOCKS = frozenset(
     "address article aside audio blockquote body button canvas caption center col colgroup dd desc details dialog"
@@ -594,20 +613,25 @@ _ENTITY = re.compile(r"&(?:#\d+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);")
 _NEW_LINE = re.compile(r"\s(?:x|y|dy)\s*=")  # A <tspan> with a position of its own.
 
 
-def markup_readings(text: Reading, *, markdown: bool = False) -> Iterator[Reading]:
+def markup_readings(text: Reading, *, markdown: bool = False, with_marks: bool = True) -> Iterator[Reading]:
     """Yields the readings of HTML or SVG: what it shows, its tags, its comments and its scripts.
 
-    With `markdown` the first one is what it shows with the signs of blocks set apart.
+    With `markdown` the first one is what it shows with the signs of blocks set apart. The one with these signs
+    follows; `with_marks=False` keeps of it only the front matter, where "password: ..." needs the name of the field.
     """
-    visible, tags, hidden, _ = _markup_parts(text)
+    visible, tags, hidden, _ = _markup_parts(text, markdown=markdown)
     if markdown:
         # Once with the signs of headings, items, tables and fields set apart, so that a pattern finds a whole line.
         outline = _Outliner(visible).read()
         quotes = [(*span, "") for span in outline.quotes]
         bare = visible.edited(sorted([*quotes, *((*span, BREAK) for span in outline.marks)]))
-        yield without_entities(_without_markdown(bare)[0])
-        visible = _without_markdown(visible.edited(quotes))[0]
-    yield without_entities(visible)
+        yield _finished(_without_markdown(bare)[0])
+        visible, addresses, _ = _without_markdown(visible.edited(quotes))
+        yield _finished(addresses)
+        if not with_marks:
+            front = _FRONT_MATTER.match(visible.text)
+            visible = visible.part(0, front.end() if front else 0)
+    yield _finished(visible)
     yield without_entities(tags)
     for part in hidden:
         yield from text_readings(part)
@@ -615,11 +639,11 @@ def markup_readings(text: Reading, *, markdown: bool = False) -> Iterator[Readin
 
 def paired_signs(text: Reading, *, markdown: bool) -> list[Pair]:
     """Finds the tags, and in Markdown also the other signs, that a reader does not see and that come in pairs."""
-    visible, _, _, pairs = _markup_parts(_with_blocks_apart(text) if markdown else text)
+    visible, _, _, pairs = _markup_parts(text, markdown=markdown)
     if not markdown:
         return pairs
     quotes = _Outliner(visible).read().quotes
-    return pairs + _without_markdown(visible.edited((*span, "") for span in quotes))[1]
+    return pairs + _without_markdown(visible.edited((*span, "") for span in quotes))[2]
 
 
 def block_borders(text: Reading, *, markdown: bool) -> list[int]:
@@ -628,7 +652,7 @@ def block_borders(text: Reading, *, markdown: bool) -> list[int]:
     Blocks are paragraphs, headings, items of lists, rows and cells of tables, and fields of the front matter.
     What runs over a border cannot be replaced without joining two of them.
     """
-    visible = _markup_parts(_with_blocks_apart(text) if markdown else text)[0]
+    visible = _markup_parts(text, markdown=markdown)[0]
     signs = [index for index, char in enumerate(visible.text) if char == BREAK]
     if markdown:
         signs += _Outliner(visible).read().borders
@@ -637,7 +661,7 @@ def block_borders(text: Reading, *, markdown: bool) -> list[int]:
 
 def shown(text: Reading, *, markdown: bool) -> Reading:
     """Returns the reading in which a text looks as in the finished document."""
-    return next(markup_readings(_with_blocks_apart(text) if markdown else text, markdown=markdown))
+    return next(markup_readings(text, markdown=markdown))
 
 
 def markup_spans(text: str) -> Iterator[tuple[str, int, int]]:
@@ -655,8 +679,15 @@ def markup_spans(text: str) -> Iterator[tuple[str, int, int]]:
                 yield match["holder"].lower(), *match.span("code")
 
 
-def _markup_parts(text: Reading) -> tuple[Reading, Reading, list[Reading], list[Pair]]:
+def _markup_parts(text: Reading, *, markdown: bool) -> tuple[Reading, Reading, list[Reading], list[Pair]]:
     """Returns what HTML or SVG shows, only its tags, its comments and scripts, and the pairs of its tags."""
+    if markdown:
+        text = _with_blocks_apart(text)
+        text = text.edited(
+            (*match.span(), chr(_SIGN + ord(match["sign"])) if match["sign"] else "")
+            for match in _ESCAPED_SIGN.finditer(text.text)
+            if match.group().startswith("\\")
+        )
     shown: list[_Edit] = []
     tags: list[_Edit] = []  # Leaves only the tags.
     hidden: list[Reading] = []
@@ -703,6 +734,12 @@ def _shown_for_tag(match: re.Match[str]) -> str:
     if name == "br" or (name == "tspan" and _NEW_LINE.search(match["attributes"])):
         return "\n"
     return ""
+
+
+def _finished(text: Reading) -> Reading:
+    """Reads the entities, and then the escaped signs as what they are."""
+    text = without_entities(text)
+    return dataclasses.replace(text, text=text.text.translate(_SIGNS))
 
 
 def without_entities(text: Reading) -> Reading:

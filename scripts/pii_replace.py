@@ -38,6 +38,7 @@ _PUNCTUATION = re.compile(r"[!-/:-@\[-`{-~]")
 _MERMAID_SIGNS = re.compile(r"""[\[\](){}<>|"*~&\\:;]""")
 _PRIVATE = 0xE000  # The first character that Unicode leaves without a meaning; it is as narrow as a sign.
 _NOT_IN_FILE_NAMES = re.compile(r'[/\\:*?"<>|\x00-\x1f\x7f]')
+_CODE_FIELDS = ("code", "source")  # In the spec of a drawn code block and in facts.json.
 # A phrase in the address of a link is found only after the text of the link is replaced.
 _PASSES = 4
 
@@ -92,7 +93,10 @@ class Replacer:
     # --- Texts without markup ---------------------------------------------------------------------
 
     def text(self, text: str, file: str | None = None, where: str = "") -> str:
-        """Returns a text without markup. Without `file` the replacements are not recorded."""
+        """Returns a text without markup, searched as one block: a line break is a space, as in a paragraph.
+
+        Without `file` the replacements are not recorded.
+        """
         return self._replaced_plain(text, str, file, lambda _: self.masked(where))
 
     def file_name(self, text: str, file: str, where: str) -> str:
@@ -102,7 +106,7 @@ class Replacer:
         )
 
     def css(self, text: str, file: str | None, where: str) -> str:
-        return self._replaced_plain(text, _css_string, file, lambda _: self.masked(where))
+        return self._code(text, file, lambda _: self.masked(where), _css_string)
 
     def data(self, value: Any, file: str | None, keep: Sequence[str] = (), where: str = "") -> Any:
         """Returns JSON data with its texts replaced.
@@ -114,22 +118,56 @@ class Replacer:
             where: Name of the value, to which the names of its fields are added.
         """
         if isinstance(value, str):
-            replace = self.css if where.endswith(self.masked("extra_css")) else self.text
-            return replace(value, file, where or "text")
+            if where.endswith(self.masked("extra_css")):
+                return self.css(value, file, where)
+            if where.rpartition(".")[2] in _CODE_FIELDS:
+                return self._code(value, file, lambda _: self.masked(where))
+            return self.text(value, file, where or "text")
         if isinstance(value, list):
             return [self.data(item, file, keep, where) for item in value]
         if isinstance(value, dict):
             return {
-                key: item if key in keep else self.data(item, file, keep, self._field(where, key))
+                key: item
+                if key in keep
+                else self._runs(item, file, self._field(where, key))
+                if key == "text" and isinstance(item, list)
+                else self.data(item, file, keep, self._field(where, key))
                 for key, item in value.items()
             }
         return value
 
+    def _runs(self, runs: Sequence[Any], file: str | None, where: str) -> list[Any]:
+        """Returns the parts of a text in the spec of a composition, searched as the one text that they make."""
+        texts = [run["text"] if isinstance(run, dict) else run for run in runs]
+        places = self._chosen(pii_text.plain_readings(pii_text.Reading.of("".join(texts))), ())
+        for place in places:
+            self._record(place, file, lambda _: self.masked(where))
+        new_runs: list[Any] = []
+        start = 0
+        for run, text in zip(runs, texts):
+            end = start + len(text)
+            new = _edited(
+                text,
+                [
+                    (max(place.start, start) - start, min(place.end, end) - start, new)
+                    for place in places
+                    if place.start < end and start < place.end
+                    for new in [self._new(place) if start <= place.start else ""]
+                ],
+            )
+            if new or not text:
+                new_runs.append({**run, "text": new} if isinstance(run, dict) else new)
+            start = end
+        return new_runs
+
     def _replaced_plain(
-        self, text: str, encode: _Encode, file: str | None, where: Callable[[int], str]
+        self,
+        text: str,
+        encode: _Encode,
+        file: str | None,
+        where: Callable[[int], str],
+        borders: Sequence[int] | None = (),
     ) -> str:
-        # One line is searched as a block of the manuscript is, so that facts.json gets the same.
-        borders = None if "\n" in text else ()
         places = self._chosen(pii_text.plain_readings(pii_text.Reading.of(text)), borders)
         for place in places:
             self._record(place, file, where)
@@ -177,7 +215,7 @@ class Replacer:
         contexts = _MarkdownContexts(shadow)
         reading, _ = pii_text.split_embedded(shadow)
         borders = pii_text.block_borders(reading, markdown=True)
-        places = self._chosen(pii_text.text_readings(reading), borders)
+        places = self._chosen(pii_text.markdown_readings(reading), borders)
         if is_first:
             self._record_left(reading, borders, places, file, where, markdown=True)
         pairs = pii_text.paired_signs(reading, markdown=True) if places else []
@@ -192,8 +230,9 @@ class Replacer:
                 edits.append((*address, self._automatic_link(source[address[0] + 1 : address[1] - 1])))
         return _without_overlaps(edits)
 
-    def _code(self, code: str, file: str, where: Callable[[int], str]) -> str:
-        return self._replaced_plain(code, str, file, where)
+    def _code(self, code: str, file: str | None, where: Callable[[int], str], encode: _Encode = str) -> str:
+        """Returns code, which is searched line by line."""
+        return self._replaced_plain(code, encode, file, where, borders=None)
 
     def _mermaid(self, code: str, file: str, where: Callable[[int], str]) -> str:
         """Returns Mermaid that draws the replacements.
@@ -398,7 +437,7 @@ class Replacer:
                 return drawings[value]
             if re.match(r"\s*<(?:\?xml|svg)\b", value):
                 return self.unrecorded().markup(value, "facts.json")
-            return self.text(value, file, where or "text")
+            return self.data(value, file, where=where)
         if isinstance(value, list):
             return [self._facts(item, file, drawings, where) for item in value]
         if isinstance(value, dict):
@@ -444,7 +483,7 @@ class Replacer:
     def _chosen(
         self, readings: Iterable[pii_text.Reading], borders: Sequence[int] | None = None
     ) -> list[pii_text.Place]:
-        """Returns the places to replace in text order; of those that overlap, the longest.
+        """Returns the places to replace in text order; of those that overlap, the longest, then the first item's.
 
         With `borders` each block between them is searched alone. Else what runs over two blocks would take the
         border away.
@@ -455,7 +494,8 @@ class Replacer:
             places = pii_text.find_in_blocks(self._search, readings, borders)
         blocked = [place for place in places if self._replaces(place.item.id)]
         chosen: list[pii_text.Place] = []
-        for place in sorted(blocked, key=lambda place: place.start - place.end):
+        rank = {item.id: number for number, item in enumerate(self._search.items)}
+        for place in sorted(blocked, key=lambda place: (place.start - place.end, rank[place.item.id])):
             if all(place.end <= other.start or other.end <= place.start for other in chosen):
                 chosen.append(place)
         return sorted(chosen, key=lambda place: place.start)
