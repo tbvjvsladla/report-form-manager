@@ -89,14 +89,21 @@ _KR_PHONE = re.compile(r"(?:(?<!\d)0|\+82[ .-]?0?)1[016789][ .-]?\d{3,4}[ .-]?\d
 _KR_RRN = re.compile(r"(?<!\d)\d{6}-[1-4]\d{6}(?!\d)")
 # The digits after a decimal point, as in the sizes of a drawing, are no card number.
 _CARD = re.compile(r"(?<!\d)(?<!\d\.)\d(?:[ -]?\d){12,18}(?!\d)(?!\.\d)")
-_URL = re.compile(r"https?://[^\s<>)\"'`\]|]+(?<![.,;:!?])")
+# A path and an address can hold Hangul, so only a known particle after ASCII is no part of them.
+_PARTICLE = (
+    r"(?<=[A-Za-z0-9/_-])(?:은|는|이|가|을|를|의|와|과|도|만|에|에서|에는|에도|에서는|에서도|으?로|으?로는|으?로부터"
+    r"|까지|부터|마다|보다|처럼|에게|이나|이며|이고|이다|다|입니다|이라|이라고|이라는|인|인데|이었다|였다)"
+)
+_URL = re.compile(rf"""https?://[^\s<>)"'`\]|]+?(?=(?:{_PARTICLE})?[.,;:!?]*(?:[\s<>)"'`\]|]|\Z))""")
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
 _IPV6 = re.compile(r"(?<![A-Za-z0-9:.])(?=[A-Fa-f0-9]*:[A-Fa-f0-9]*:)[A-Fa-f0-9:]{3,39}(?![A-Za-z0-9:])")
 _MAC = re.compile(r"(?<![A-Fa-f0-9:-])(?:[A-Fa-f0-9]{2}[:-]){5}[A-Fa-f0-9]{2}(?![:-]?[A-Fa-f0-9])")
 _LOCAL_PATH = re.compile(
     r"""(?:(?<![A-Za-z])[A-Za-z]:|/mnt/[A-Za-z])?
         (?:/(?:home|Users)/|\\{1,2}(?i:users|home)\\{1,2})
-        [^\s`"'<>()\[\]{},;:|]+(?<!\.)""",
+        [^\s`"'<>()\[\]{},;:|]+?(?<!\.)(?=(?:"""
+    + _PARTICLE
+    + r""")?\.*(?:[\s`"'<>()\[\]{},;:|]|\Z))""",
     re.VERBOSE,
 )
 _SECRET_KEYWORD = r"(?:pass(?:word|wd|phrase)|pwd|secret(?:[_-]?(?:access[_-]?)?key)?|token|(?:api|access|private)[_-]?key)"
@@ -214,6 +221,11 @@ def allowed_spans(policy: Policy, text: str) -> list[_Span]:
 
 def _phrase_finder(phrases: Sequence[str]) -> _Finder:
     return _regex_finder(*(re.compile(re.escape(unicodedata.normalize("NFC", phrase))) for phrase in phrases))
+
+
+def phrase_item(item_id: str, phrase: str, replacement: str) -> Item:
+    """Returns an item that no file registers."""
+    return Item(item_id, item_id, {}, replacement, _phrase_finder([phrase]), {"values": [phrase]})
 
 
 def _merged(spans: Iterable[_Span]) -> list[_Span]:

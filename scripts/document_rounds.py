@@ -12,9 +12,19 @@
       rfm/manuscript.md         the polished manuscript, when a writer made another one from it
       rfm/context.json          what the writer (L3) or composer (L4) of the form was given
       rfm/written/              what it wrote
+      rfm/pii_report.json       only with a company: what was replaced, and what is still private in the files
+      rfm/given/                only when the PII matrix blocks something: the sources for the writer or
+                                composer, with stand-ins for the replacements
+      rfm/replaced/             only then: the sources that kami-ko renders, with the replacements
       rfm/export_check.json     and what else export_check.py leaves
 
     PROJECT/Generation_docs/kami-ko_<time>_<title>/    a copy of the last round
+
+Only the files in `distributable` of the PII report may leave the company. The others hold the original wording.
+
+pii_report.json, which `build` and `finalize` also return as `pii`, holds {classification, policy, replaced,
+not_replaced, warnings, not_inspected, distributable}. An internal document has `policy` null and no findings,
+because its matrix is not read. No finding stops a document.
 
 A writer and a composer are run as `python3 FILE CONTEXT.json FOLDER`. CONTEXT.json holds {schema_version,
 manuscript, facts, form, classification, values, form_spec}. A writer leaves source.md in the folder, with
@@ -38,8 +48,13 @@ import company_forms
 import export_check
 import form_overlay
 import kami_ko
+import pii_policy
+import pii_replace
+import pii_scan
 
 _WORK_FOLDER = "temp/rfm-work"
+# Files that must open, whatever their names hold.
+_SPEC_PATHS = ("logo_path", "extra_css_path")
 _FRONT_MATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---", re.DOTALL)
 
 
@@ -71,12 +86,19 @@ class FormChoice:
         document: What was chosen for this document: {classification, mark_confidential, document_values}.
         spec: The kami-ko form-spec, or None without a company.
         folder: The folder of the form, or None without a company.
+        matrix: The PII matrix of the company, which need not exist, or None without a company.
     """
 
     form: dict[str, Any]
     document: dict[str, Any] = dataclasses.field(default_factory=dict)
     spec: dict[str, Any] | None = None
     folder: Path | None = None
+    matrix: Path | None = None
+
+    @property
+    def program(self) -> str | None:
+        """What the form has to make the document from the manuscript: "writer", "composer" or None."""
+        return next((role for role in ("composer", "writer") if role in self.form), None)
 
 
 def without_company() -> FormChoice:
@@ -102,7 +124,7 @@ def choose_form(
         "document_values": dict(values),
     }
     form = company_forms.load_form(company_dir, form_id)
-    return FormChoice(form, document, spec, company_dir / "forms" / form_id)
+    return FormChoice(form, document, spec, company_dir / "forms" / form_id, company_dir / "pii_policy.json")
 
 
 # Build
@@ -120,39 +142,126 @@ def build_round(
         export_tools: `export_tools` of the user config.
 
     Returns:
-        {ok, round, check}; round is relative to the project.
+        {ok, round, check, pii}; round is relative to the project, and pii is null without a company.
 
     Raises:
         FileNotFoundError: A source or a program is missing.
-        ValueError: The form refuses the manuscript, or the result differs from facts.json.
+        ValueError: The PII matrix breaks a rule, the form refuses the manuscript, or the result differs from
+            facts.json. When something was replaced, the message names the items.
         kami_ko.KamiKoError: kami-ko cannot render the document.
     """
     for path in (sources.manuscript, sources.original, sources.polish_report, sources.facts):
         if not path.is_file():
             raise FileNotFoundError(f"{path} is missing; nothing was rendered")
-    if not {"writer", "composer"} & choice.form.keys():
+    if choice.program is None:
         _refuse_unverifiable_date(sources.manuscript, choice)
+    classification = choice.document.get("classification", "internal")
+    policy = None
+    if choice.matrix is not None and classification != "internal":
+        policy = pii_policy.load_policy(choice.matrix)
     program = kami_ko.find_kami_ko(export_tools)
 
     folder = _new_round_folder(project / _WORK_FOLDER / sources.manuscript.stem)
     _write_records(folder / "rfm", sources, choice)
-    if "composer" in choice.form:
-        spec_file = _run_form_program("composer", sources, choice, folder / "rfm", "spec.json")
+    found = pii_scan.Findings()
+    replacer = None
+    if policy and any(pii_policy.action(item, classification) == "block" for item in policy.items):
+        replacer = pii_replace.Replacer(policy, classification, program, found)
+    try:
+        _render(program, folder, sources, choice, replacer)
+    except (ValueError, kami_ko.KamiKoError) as exc:
+        items = ", ".join(finding["id"] for _, finding in found.listed())
+        if not items:
+            raise
+        reason = pii_replace.readable(str(exc))
+        raise ValueError(f"{reason}\nBefore rendering, phrases of these PII items were replaced: {items}") from exc
+
+    pii = None
+    if choice.matrix is not None:
+        replaced = [{**finding, "replacement": item.replacement} for item, finding in found.listed()]
+        pii = _pii_report(folder, choice.form, classification, choice.matrix, policy, replaced)
+        _write_json(folder / "rfm/pii_report.json", pii)
+    check = export_check.run_export_check(folder, final=False, export_tools=export_tools)
+    return {"ok": check["ok"], "round": folder.relative_to(project).as_posix(), "check": check, "pii": pii}
+
+
+def _render(
+    program: str, folder: Path, sources: Sources, choice: FormChoice, replacer: pii_replace.Replacer | None
+) -> None:
+    """Make the document in the folder of the round, from replaced copies when there is a replacer."""
+    records = folder / "rfm"
+    given, given_choice = sources, choice
+    manuscript = sources.manuscript
+    if replacer:
+        if choice.program:
+            given, given_choice = _given_to_program(sources, choice, replacer, records)
+        if choice.program != "writer":
+            copier = replacer.unrecorded() if choice.program else replacer
+            manuscript = copier.copy_manuscript(sources.manuscript, records / "replaced").resolve()
+        spec = replacer.data(choice.spec, "form-spec", keep=_SPEC_PATHS)
+        _write_json(records / "form-spec.json", spec)
+
+    if choice.program == "composer":
+        spec_file = _run_form_program("composer", given, given_choice, records, "spec.json")
+        if replacer:
+            replacer.replace_composition(spec_file, {given.manuscript.resolve(): manuscript})
         source = _read_json(spec_file).get("source")
         if not isinstance(source, str):
             raise ValueError(f"{spec_file} names no source")
         manuscript = spec_file.parent / source
         command = ["compose", spec_file, folder, "--embed-fonts"]
     else:
-        manuscript = sources.manuscript
-        if "writer" in choice.form:
-            manuscript = _write_manuscript(sources, choice, folder / "rfm")
+        if choice.program == "writer":
+            shutil.copyfile(sources.manuscript, records / "manuscript.md")
+            manuscript = _write_manuscript(given, given_choice, records)
+            if replacer:
+                manuscript = replacer.copy_manuscript(manuscript, records / "replaced")
         command = ["report", manuscript, folder, *_report_options(choice, folder)]
     shutil.copyfile(manuscript.with_name("facts.json"), folder / "facts.json")
     kami_ko.run_kami_ko(program, *command)
     _require_ready(folder)
-    check = export_check.run_export_check(folder, final=False, export_tools=export_tools)
-    return {"ok": check["ok"], "round": folder.relative_to(project).as_posix(), "check": check}
+
+
+def _given_to_program(
+    sources: Sources, choice: FormChoice, replacer: pii_replace.Replacer, records: Path
+) -> tuple[Sources, FormChoice]:
+    """Return what the writer or composer gets: copies with stand-ins, and the values and form-spec with them."""
+    giver = replacer.with_stand_ins()
+    # A composer can make the whole document from facts.json, and a writer makes it from the manuscript.
+    copy = giver.copy_manuscript(
+        sources.manuscript, records / "given", records_facts=choice.program == "composer"
+    )
+    values = {
+        # A value with a target is also in the form-spec, where it is recorded.
+        key: giver.text(text, None if "target" in choice.form["values"][key] else "document values", key)
+        for key, text in choice.document["document_values"].items()
+    }
+    document = {**choice.document, "document_values": values}
+    spec = giver.unrecorded().data(choice.spec, None, keep=_SPEC_PATHS)
+    return dataclasses.replace(sources, manuscript=copy), dataclasses.replace(choice, document=document, spec=spec)
+
+
+def _pii_report(
+    folder: Path,
+    form: Mapping[str, Any],
+    classification: str,
+    matrix: Path,
+    policy: pii_policy.Policy | None,
+    replaced: list[dict[str, Any]],
+    title: str | None = None,
+) -> dict[str, Any]:
+    """Return the PII report of the finished files in a round and, unless it is None, of the package title."""
+    names = [f"report.{output}" for output in form["outputs"]]
+    found: dict[str, Any] = {"not_replaced": [], "warnings": [], "not_inspected": []}
+    if policy:
+        found = pii_scan.check_document([folder / name for name in names], title, policy, classification)
+    return {
+        "classification": classification,
+        "policy": {"path": str(matrix.resolve()), "exists": matrix.exists()} if policy else None,
+        "replaced": replaced,
+        **{key: found[key] for key in ("not_replaced", "warnings", "not_inspected")},
+        "distributable": names,
+    }
 
 
 def _refuse_unverifiable_date(manuscript: Path, choice: FormChoice) -> None:
@@ -205,7 +314,6 @@ def _report_options(choice: FormChoice, folder: Path) -> list[str | Path]:
 
 def _write_manuscript(sources: Sources, choice: FormChoice, records: Path) -> Path:
     """Run the writer of the form and return the manuscript it made, with facts.json beside it."""
-    shutil.copyfile(sources.manuscript, records / "manuscript.md")
     manuscript = _run_form_program("writer", sources, choice, records, "source.md")
     if not manuscript.with_name("facts.json").exists():
         shutil.copyfile(sources.facts, manuscript.with_name("facts.json"))
@@ -256,31 +364,68 @@ def finalize_round(
     Args:
         project: Root of the calling project.
         folder: Folder of the round. It stays as it is, except for the result of the check.
-        subject: Title in the name of the package.
+        subject: Title in the name of the package. What the PII matrix blocks is replaced in it.
         with_plain: Add rfm/plain/, the original manuscript rendered by kami-ko alone.
         export_tools: `export_tools` of the user config.
 
     Returns:
-        {ok, package, check}; package is relative to the project, or None when the check blocks.
+        {ok, package, check, pii}; package is relative to the project, or None when the check blocks.
 
     Raises:
         FileNotFoundError: The folder is not a complete round, or a program is missing.
-        ValueError: The original manuscript changed after the build.
+        ValueError: The original manuscript changed after the build, or the PII matrix breaks a rule.
         kami_ko.KamiKoError: kami-ko cannot render the original or make the package.
     """
     original = _unchanged_original(folder) if with_plain else None
+    program = kami_ko.find_kami_ko(export_tools)
+    kept = _kept_pii_report(folder)
+    subject, pii = _with_title(folder, kept, subject, program) if kept else (subject, None)
     check = export_check.run_export_check(folder, final=True, export_tools=export_tools)
     if not check["ok"]:
-        return {"ok": False, "package": None, "check": check}
-    program = kami_ko.find_kami_ko(export_tools)
-    if original is None:
+        return {"ok": False, "package": None, "check": check, "pii": pii}
+    if original is None and pii == kept:
         package = _adopt(program, project, folder, subject)
     else:
         with tempfile.TemporaryDirectory(prefix="rfm-finalize-") as work:
             copy = Path(shutil.copytree(folder, Path(work) / "round"))
-            kami_ko.run_kami_ko(program, "report", original, copy / "rfm/plain")
+            if original:
+                kami_ko.run_kami_ko(program, "report", original, copy / "rfm/plain")
+            if pii:
+                _write_json(copy / "rfm/pii_report.json", pii)
             package = _adopt(program, project, copy, subject)
-    return {"ok": True, "package": package.relative_to(project).as_posix(), "check": check}
+    return {"ok": True, "package": package.relative_to(project).as_posix(), "check": check, "pii": pii}
+
+
+def _kept_pii_report(folder: Path) -> dict[str, Any] | None:
+    """Return the PII report of a round, or None without a company."""
+    report = folder / "rfm/pii_report.json"
+    if report.is_file():
+        return _read_json(report)
+    form = folder / "rfm/form.json"
+    if form.is_file() and "classification" in _read_json(form):
+        raise ValueError(f"{folder} has no rfm/pii_report.json, so nobody looked for private items; build it again")
+    return None
+
+
+def _with_title(folder: Path, kept: dict[str, Any], subject: str, program: str) -> tuple[str, dict[str, Any]]:
+    """Return the title without blocked phrases, and the PII report with the title and the files as they are now."""
+    if kept["policy"] is None:
+        return subject, kept
+    matrix, classification = Path(kept["policy"]["path"]), kept["classification"]
+    policy = pii_policy.load_policy(matrix)
+    found = pii_scan.Findings()
+    subject = pii_replace.Replacer(policy, classification, program, found).file_name(subject, "--subject", "title")
+    replaced = {finding["id"]: finding for finding in kept["replaced"]}
+    for item, finding in found.listed():
+        old = replaced.get(item.id, {"count": 0, "locations": []})
+        replaced[item.id] = {
+            **finding,
+            "replacement": item.replacement,
+            "count": old["count"] + finding["count"],
+            "locations": old["locations"] + finding["locations"],
+        }
+    form = _read_json(folder / "rfm/form.json")
+    return subject, _pii_report(folder, form, classification, matrix, policy, list(replaced.values()), subject)
 
 
 def _unchanged_original(folder: Path) -> Path:

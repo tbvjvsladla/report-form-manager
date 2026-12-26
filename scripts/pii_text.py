@@ -83,6 +83,21 @@ class Place:
 
 
 @dataclasses.dataclass(frozen=True)
+class Pair:
+    """Two signs in a source that belong together, such as "**" and "**" or a tag and its end.
+
+    Attributes:
+        kind: "tag", "code", "link" or "emphasis".
+        opener: Start and end of the first sign.
+        closer: Start and end of the second one.
+    """
+
+    kind: str
+    opener: tuple[int, int]
+    closer: tuple[int, int]
+
+
+@dataclasses.dataclass(frozen=True)
 class Embedded:
     """A file inside a text, in a data address.
 
@@ -90,11 +105,13 @@ class Embedded:
         media_type: Such as "image/svg+xml".
         data: The file; None when it is damaged.
         start: Where the address starts in the source.
+        end: Where it ends.
     """
 
     media_type: str
     data: bytes | None
     start: int
+    end: int
 
 
 # --- Searching -----------------------------------------------------------------------------------
@@ -198,15 +215,20 @@ _EMPHASIS = re.compile(r"\\([!-/:-@\[-`{-~])|\*+|_+|~+|\ufffc")
 
 def text_readings(text: Reading) -> Iterator[Reading]:
     """Yields the readings of Markdown, data or code: as it is written, and as a reader sees it."""
-    text = text.edited(
-        (*match.span(match.lastindex or 0), BREAK) for match in _BLOCK_ENDS.finditer(text.text)
-    )
-    variants = [text]
-    if _ESCAPES.search(text.text):
-        variants.append(text.edited((*match.span(), _unescaped(match)) for match in _ESCAPES.finditer(text.text)))
-    for variant in variants:
+    for variant in plain_readings(_with_blocks_apart(text)):
         yield variant
         yield from markup_readings(variant, markdown=True)
+
+
+def plain_readings(text: Reading) -> Iterator[Reading]:
+    """Yields the readings of a text without markup: as it is written, and with its escapes resolved."""
+    yield text
+    if _ESCAPES.search(text.text):
+        yield text.edited((*match.span(), _unescaped(match)) for match in _ESCAPES.finditer(text.text))
+
+
+def _with_blocks_apart(text: Reading) -> Reading:
+    return text.edited((*match.span(match.lastindex or 0), BREAK) for match in _BLOCK_ENDS.finditer(text.text))
 
 
 def _unescaped(match: re.Match[str]) -> str:
@@ -214,24 +236,39 @@ def _unescaped(match: re.Match[str]) -> str:
     return chr(int(code, 16)) if code else _ESCAPED.get(char, char)
 
 
-def _without_markdown(text: Reading) -> Reading:
-    """Takes away the signs of Markdown that a reader does not see."""
+def _without_markdown(text: Reading) -> tuple[Reading, list[Pair]]:
+    """Takes away the signs of Markdown that a reader does not see, and returns those that belong together."""
+    pairs: list[Pair] = []
     text = text.edited((*match.span(), "") for match in _QUOTE_MARKS.finditer(text.text))
-    text = text.edited(
-        edit for match in _CODE_SPAN.finditer(text.text) for edit in ((*match.span(1), ""), (*match.span(2), ""))
-    )
+
+    spans = list(_CODE_SPAN.finditer(text.text))
+    pairs += [_pair(text, "code", match.span(1), match.span(2)) for match in spans]
+    text = text.edited(edit for match in spans for edit in ((*match.span(1), ""), (*match.span(2), "")))
+
     # The alternative text of a picture is not part of the sentence around it.
+    links = list(_LINK.finditer(text.text))
+    pairs += [_pair(text, "link", match.span(1), match.span(2)) for match in links]
     text = text.edited(
-        (*match.span(group), BREAK if match.group(1) == "![" else "")
-        for match in _LINK.finditer(text.text)
-        for group in (1, 2)
+        (*match.span(group), BREAK if match.group(1) == "![" else "") for match in links for group in (1, 2)
     )
-    return text.edited(_emphasis_edits(text.text))
+
+    edits, emphasis = _emphasis_edits(text.text)
+    pairs += [_pair(text, "emphasis", *spans) for spans in emphasis]
+    return text.edited(edits), pairs
 
 
-def _emphasis_edits(text: str) -> list[_Edit]:
-    """Removes the pairs of emphasis signs of each block, and the backslash of escaped signs."""
+def _pair(text: Reading, kind: str, opener: tuple[int, int], closer: tuple[int, int]) -> Pair:
+    return Pair(kind, text.source_span(*opener), text.source_span(*closer))
+
+
+def _emphasis_edits(text: str) -> tuple[list[_Edit], list[tuple[tuple[int, int], tuple[int, int]]]]:
+    """Removes the pairs of emphasis signs of each block, and the backslash of escaped signs.
+
+    Returns:
+        The edits, and where the two signs of each pair stand.
+    """
     edits: list[_Edit] = []
+    pairs: list[tuple[tuple[int, int], tuple[int, int]]] = []
     openers: dict[str, list[tuple[int, int]]] = {}
     for match in _EMPHASIS.finditer(text):
         start, end = match.span()
@@ -245,10 +282,11 @@ def _emphasis_edits(text: str) -> list[_Edit]:
         in_word = match.group()[0] == "_"  # An underline inside a word is no emphasis.
         waiting = openers.setdefault(match.group()[0], [])
         if waiting and not before.isspace() and not (in_word and after.isalnum()):
-            edits += [(*waiting.pop(), ""), (start, end, "")]
+            pairs.append((waiting.pop(), (start, end)))
+            edits += [(*pairs[-1][0], ""), (start, end, "")]
         elif not after.isspace() and not (in_word and before.isalnum()):
             waiting.append((start, end))
-    return sorted(edits)
+    return sorted(edits), pairs
 
 
 # --- Reading HTML and SVG ------------------------------------------------------------------------
@@ -279,9 +317,41 @@ _NEW_LINE = re.compile(r"\s(?:x|y|dy)\s*=")  # A <tspan> with a position of its 
 
 def markup_readings(text: Reading, *, markdown: bool = False) -> Iterator[Reading]:
     """Yields the readings of HTML or SVG: what it shows, its tags, its comments and its scripts."""
+    visible, tags, hidden, _ = _markup_parts(text)
+    yield _without_entities(_without_markdown(visible)[0] if markdown else visible)
+    yield _without_entities(tags)
+    for part in hidden:
+        yield from text_readings(part)
+
+
+def paired_signs(text: Reading, *, markdown: bool) -> list[Pair]:
+    """Finds the tags, and in Markdown also the other signs, that a reader does not see and that come in pairs."""
+    visible, _, _, pairs = _markup_parts(_with_blocks_apart(text) if markdown else text)
+    return pairs + _without_markdown(visible)[1] if markdown else pairs
+
+
+def markup_spans(text: str) -> Iterator[tuple[str, int, int]]:
+    """Yields what is no shown text in HTML or SVG: "tag", "comment", "cdata", "script" or "style", start and end."""
+    for match in _MARKUP.finditer(text):
+        for kind in ("comment", "cdata"):
+            if match[kind] is not None:
+                yield kind, *match.span(kind)
+                break
+        else:
+            if match["code"] is None:
+                yield "tag", *match.span()
+            else:
+                yield "tag", match.start(), match.start("code")
+                yield match["holder"].lower(), *match.span("code")
+
+
+def _markup_parts(text: Reading) -> tuple[Reading, Reading, list[Reading], list[Pair]]:
+    """Returns what HTML or SVG shows, only its tags, its comments and scripts, and the pairs of its tags."""
     shown: list[_Edit] = []
     tags: list[_Edit] = []  # Leaves only the tags.
     hidden: list[Reading] = []
+    pairs: list[Pair] = []
+    openers: dict[str, list[tuple[int, int]]] = {}
     position = 0
     for match in _MARKUP.finditer(text.text):
         start, end = match.span()
@@ -300,17 +370,19 @@ def markup_readings(text: Reading, *, markdown: bool = False) -> Iterator[Readin
             shown.append((start, end, BREAK))
         else:
             shown.append((start, end, _shown_for_tag(match)))
+            if match["tag"]:
+                waiting = openers.setdefault(match["tag"].lower(), [])
+                if not match.group().startswith("</"):
+                    if not match.group().endswith("/>"):
+                        waiting.append((start, end))
+                elif waiting:
+                    pairs.append(_pair(text, "tag", waiting.pop(), (start, end)))
         if position < start:
             tags.append((position, start, BREAK))
         position = tag_end
     if position < len(text.text):
         tags.append((position, len(text.text), BREAK))
-
-    visible = text.edited(shown)
-    yield _without_entities(_without_markdown(visible) if markdown else visible)
-    yield _without_entities(text.edited(tags))
-    for part in hidden:
-        yield from text_readings(part)
+    return text.edited(shown), text.edited(tags), hidden, pairs
 
 
 def _shown_for_tag(match: re.Match[str]) -> str:
@@ -361,7 +433,7 @@ def split_embedded(source: str) -> tuple[Reading, list[Embedded]]:
         payload = source[match.end() : end].strip()
         if payload:
             edits.append((match.start(), end, BREAK))
-            embedded.append(Embedded(match["type"].lower(), _decoded(payload, match["base64"]), match.start()))
+            embedded.append(Embedded(match["type"].lower(), _decoded(payload, match["base64"]), match.start(), end))
             position = end
     text = Reading.of(source).edited(edits)
     return text.edited((*match.span(), BREAK) for match in _NOT_TEXT.finditer(text.text)), embedded

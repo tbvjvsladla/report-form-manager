@@ -95,7 +95,6 @@ def resolve_culture(
             "policy_path": None,
             "guidelines_path": None,
             "polish_rules_path": None,
-            "pii_policy_path": None,
             "scaffolded": False,
             "warning": None,
             "existing_companies": [item["slug"] for item in list_cultures(rfm_root)],
@@ -125,7 +124,6 @@ def resolve_culture(
     pol_p = target_dir / "publish_policy.json"
     guide_p = target_dir / "report_guidelines.md"
     rules_p = target_dir / "company_polish_rules.json"
-    pii_p = target_dir / "pii_policy.json"
     return {
         "mode": "active",
         "company": clean_slug,
@@ -135,7 +133,6 @@ def resolve_culture(
         "policy_path": str(pol_p.resolve()) if pol_p.is_file() else None,
         "guidelines_path": str(guide_p.resolve()) if guide_p.is_file() else None,
         "polish_rules_path": str(rules_p.resolve()) if rules_p.is_file() else None,
-        "pii_policy_path": str(pii_p.resolve()) if pii_p.is_file() else None,
         "scaffolded": scaffolded,
         "warning": warning,
         "existing_companies": existing_companies,

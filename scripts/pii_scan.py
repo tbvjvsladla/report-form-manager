@@ -14,7 +14,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -35,6 +35,7 @@ _MASK = "***"
 
 _PICTURE = "a picture: text inside it cannot be read"
 _NO_TEXT = "not a text in UTF-8"
+_NEVER_READ_IN_PDF = "comments, bookmarks and alternative texts of pictures"
 
 
 def check(target: Path, policy: pii_policy.Policy, classification: str) -> dict[str, Any]:
@@ -44,7 +45,8 @@ def check(target: Path, policy: pii_policy.Policy, classification: str) -> dict[
         not_replaced: Findings {id, name, count, locations} of the blocked items.
         warnings: Findings of the items that only warn.
         inspected: The number of files whose content was read, also in part.
-        not_inspected: Entries {file, where, reason} for what could not be read.
+        not_inspected: Entries {file, where, reason, count} for what could not be read, one for each file
+            and reason. `where` is the first place. The picture files of a folder share an entry.
         result: "found", "none_found" or "nothing_inspected".
 
     Raises:
@@ -64,12 +66,60 @@ def check(target: Path, policy: pii_policy.Policy, classification: str) -> dict[
     return scan.report()
 
 
+def check_document(
+    files: Sequence[Path], title: str | None, policy: pii_policy.Policy, classification: str
+) -> dict[str, Any]:
+    """Checks the files of one document and, unless it is None, the title in the name of its folder.
+
+    Returns:
+        The same as `check`. The folder is named "." there.
+    """
+    scan = _Scan(policy, classification)
+    if title is not None:
+        scan.search_plain(title, ".", "folder name")
+    for path in files:
+        _check_file(scan, path, path.name)
+    return scan.report()
+
+
+def masked(name: str, policy: pii_policy.Policy, classification: str) -> str:
+    """Returns a name without the values that are found in it."""
+    return _Scan(policy, classification).masked(name)
+
+
 @dataclasses.dataclass
 class _Finding:
     item: pii_policy.Item
     count: int = 0
     # A dict keeps the order and holds each location once.
     locations: dict[tuple[str, str], None] = dataclasses.field(default_factory=dict)
+
+
+class Findings:
+    """The places of items, collected by item."""
+
+    def __init__(self) -> None:
+        self._findings: dict[str, _Finding] = {}
+
+    def add(self, item: pii_policy.Item, file: str, where: str) -> None:
+        finding = self._findings.setdefault(item.id, _Finding(item))
+        finding.count += 1
+        finding.locations[file, where] = None
+
+    def listed(self) -> list[tuple[pii_policy.Item, dict[str, Any]]]:
+        """Returns each item with its finding {id, name, count, locations}."""
+        return [
+            (
+                finding.item,
+                {
+                    "id": finding.item.id,
+                    "name": finding.item.name,
+                    "count": finding.count,
+                    "locations": [{"file": file, "where": where} for file, where in finding.locations],
+                },
+            )
+            for finding in self._findings.values()
+        ]
 
 
 class _Scan:
@@ -79,15 +129,13 @@ class _Scan:
         self.inspected = 0
         self._policy = policy
         self._classification = classification
-        self._findings: dict[str, _Finding] = {}
-        self._missed: list[dict[str, str]] = []
+        self._findings = Findings()
+        self._missed: dict[tuple[str, str], dict[str, Any]] = {}
 
     def search(self, readings: Iterable[pii_text.Reading], file: str, where: Callable[[int], str]) -> None:
         """Records the items in the readings of one source; `where` names a position in the source."""
         for place in self._places(readings):
-            finding = self._findings.setdefault(place.item.id, _Finding(place.item))
-            finding.count += 1
-            finding.locations[file, where(place.start)] = None
+            self._findings.add(place.item, file, where(place.start))
 
     def search_plain(self, text: str, file: str, where: str) -> None:
         self.search([pii_text.Reading.of(text)], file, lambda _: where)
@@ -106,9 +154,10 @@ class _Scan:
 
     def miss(self, file: str, where: str, reason: str) -> None:
         """Records something that could not be read; `where` is empty for a whole file."""
-        entry = {"file": file, "where": where, "reason": reason}
-        if entry not in self._missed:
-            self._missed.append(entry)
+        is_picture_file = reason == _PICTURE and not where
+        group = str(PurePosixPath(file).parent) if is_picture_file else f"file {file}"
+        entry = self._missed.setdefault((group, reason), {"file": file, "where": where, "reason": reason, "count": 0})
+        entry["count"] += 1
 
     def report(self) -> dict[str, Any]:
         blocked = self._listed("block")
@@ -121,7 +170,7 @@ class _Scan:
             "not_replaced": blocked,
             "warnings": warnings,
             "inspected": self.inspected,
-            "not_inspected": self._missed,
+            "not_inspected": list(self._missed.values()),
             "result": result,
         }
 
@@ -131,14 +180,9 @@ class _Scan:
 
     def _listed(self, action: str) -> list[dict[str, Any]]:
         return [
-            {
-                "id": finding.item.id,
-                "name": finding.item.name,
-                "count": finding.count,
-                "locations": [{"file": file, "where": where} for file, where in finding.locations],
-            }
-            for finding in self._findings.values()
-            if pii_policy.action(finding.item, self._classification) == action
+            finding
+            for item, finding in self._findings.listed()
+            if pii_policy.action(item, self._classification) == action
         ]
 
 
@@ -309,6 +353,7 @@ def _check_pdf(scan: _Scan, path: Path, file: str) -> bool:
     if not text.strip():
         scan.miss(file, "", "the pages hold no text that can be read, as in a scan")
         return False
+    scan.miss(file, _NEVER_READ_IN_PDF, "never read, and whether the file has any is not known")
     return True
 
 

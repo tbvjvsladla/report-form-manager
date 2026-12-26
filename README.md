@@ -27,6 +27,7 @@
 4. **회차·확정·발행 게이트 (`rfm.py build` → `rfm.py finalize` → `rfm.py publish-check`)**:
    - `build`는 호출한 프로젝트의 `temp/rfm-work/`에 한 회차를 `kami-ko`로 렌더하고 초안 검사를 합니다. `finalize`는 최종 검사를 통과한 회차만 `Generation_docs/`의 정식 패키지로 만듭니다. 참고 자료는 패키지의 `rfm/`에 들어갑니다.
    - 회사 프로필, 양식(`--form`), 문서별 값(`--set`), 문서분류(`--classification`) 순으로 합성합니다. 양식이 선언한 계층보다 넓게 간섭하면 거절합니다.
+   - 회사 폴더의 `pii_policy.json`에서 그 공개등급에 차단된 구문은 사본에서 대체 표현으로 바꿔 렌더하고, 완성본을 다시 검사해 `rfm/pii_report.json`으로 알립니다. 발행을 막지는 않습니다. 밖으로는 보고의 `distributable` 파일만 보냅니다.
    - 브랜드 프로필이나 로고 파일이 누락·손상되면 기본 양식으로 조용히 폴백하지 않고 즉시 중단(Fail-Closed)합니다.
    - 최종 발행은 `brand_applied` ∧ `deliver.ready`(`facts.json` 포함) ∧ `deliver_warnings_resolved`(`visuals_coverage`·`table_svg_coverage` 미해소 `WARN` 없음, 또는 명시적 `--allow-deliver-warn-reason`. 편집 가능한 표를 쓰는 양식과 표 위주 양식에는 해당 경고를 적용하지 않습니다) ∧ `unresolved_aborts == []` ∧ `user_approved` 조건을 모두 충족할 때만 허용합니다.
 
@@ -95,7 +96,7 @@ python3 -B scripts/rfm.py polish --culture acme \
 
 # 5. 한 회차를 렌더하고 초안 검사 (원고 옆에 facts.json이 있어야 한다)
 #    5와 6은 호출한 프로젝트의 루트에서 scripts/rfm.py의 절대 경로로 실행한다. 회차와 패키지가 그 폴더에 생긴다
-#    forms list로 양식과 필요한 값을 확인하고, 문서분류는 internal(기본) | confidential | external 중에서 고른다
+#    forms list로 양식과 필요한 값을 확인하고, 공개등급은 internal | confidential | external 중에서 사용자가 정한다. 기본값은 없다
 python3 -B scripts/rfm.py forms list --culture acme
 python3 -B scripts/rfm.py build _work/polished.md --culture acme \
   --original source.md --polish-report _work/polish_report.json \

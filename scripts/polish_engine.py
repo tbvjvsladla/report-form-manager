@@ -16,7 +16,6 @@ from config_loader import load_config
 from culture_resolver import resolve_culture
 from domain_lexicon import apply_domain_lexicon, load_lexicon
 from markdown_mask import mask_markdown, unmask_markdown
-import pii_middleware
 
 _HERE = Path(__file__).resolve().parent
 _RFM_ROOT = _HERE.parent
@@ -265,14 +264,6 @@ def prepare_polish_bundle(
     company_rules = load_rules(Path(rules_path)) if rules_path else None
     company_hits = find_hits(source_md, company_rules) if company_rules else []
 
-    pii_path = culture_info.get("pii_policy_path")
-    pii_policy = pii_middleware.load_policy(Path(pii_path)) if pii_path else None
-    pii_hits = (
-        pii_middleware.scan_markdown(source_md, pii_policy, source_name="source.md")
-        if pii_policy and pii_policy.enabled
-        else []
-    )
-
     plain = _strip_masks(masked_src)
     metrics = _im_metrics.compute_all_v2(plain) if plain else {}
     lex_hits = _detect_im_not_ai_lexicon(masked_src, genre)
@@ -315,7 +306,6 @@ def prepare_polish_bundle(
         "masked_block_kinds": sorted(set(store.kinds.values())),
         "im_not_ai_lexicon_hits": lex_hits,
         "company_polish_hits": company_hits,
-        "pii_hits": [m.to_finding_dict() for m in pii_hits],
         "metrics_before": {
             k: metrics.get(k)
             for k in ("char_count", "sentence_count", "comma_inclusion_rate", "hanja_nominalizer_density")
@@ -355,8 +345,6 @@ def prepare_polish_bundle(
         md_lines.append(f"- {exc}")
     if company_rules and company_rules["rules"]:
         md_lines.extend(brief_section(company_rules, company_hits))
-    if pii_policy and pii_policy.enabled:
-        md_lines.extend(pii_middleware.brief_section(pii_policy, pii_hits))
     if hint_block.strip():
         md_lines.extend(["", "## `im-not-ai` 어휘 힌트", hint_block.strip()])
     g_path = culture_info.get("guidelines_path")
@@ -656,27 +644,6 @@ def polish_markdown(
             }
         )
 
-    # 8) Culture PII middleware verdict (full-surface: prose, frontmatter, code, tables, links)
-    pii_path = culture_info.get("pii_policy_path")
-    pii_policy = pii_middleware.load_policy(Path(pii_path)) if pii_path else None
-    pii_remaining = (
-        pii_middleware.scan_markdown(final_md, pii_policy, source_name="polished.md")
-        if pii_policy and pii_policy.enabled
-        else []
-    )
-    for match in pii_remaining:
-        finding = match.to_finding_dict()
-        unresolved_aborts.append(
-            {
-                "paragraph_index": -1,
-                "reason": f"pii:{finding['rule_id']} [{finding['surface']}] {finding['rule_name']}",
-                "location": finding["location"],
-                "preview": finding["preview"],
-                "fix": finding["fix"],
-                "rolled_back": False,
-            }
-        )
-
     overall_change_rate = _char_change_rate(before_plain, after_plain)
     if overall_change_rate >= warn_threshold and len(before_plain) >= 20:
         if not any(w.get("kind") == "document_change_rate_warn" for w in warnings):
@@ -721,11 +688,6 @@ def polish_markdown(
                 "active": company_rules is not None,
                 "before": company_before,
                 "remaining": company_remaining,
-            },
-            "pii_scan": {
-                "active": bool(pii_policy and pii_policy.enabled),
-                "remaining_count": len(pii_remaining),
-                "remaining": [m.to_finding_dict() for m in pii_remaining],
             },
             "rollbacks": rollbacks,
             "unresolved_aborts": unresolved_aborts,

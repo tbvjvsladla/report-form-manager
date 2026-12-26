@@ -1,9 +1,9 @@
 ---
 name: report-form-manager
-description: "독립 보고서 양식·윤문 관리 스킬. 2계층 설정(user_config/backend_config)과 멀티 회사 Culture Layer(active_culture)를 지원하며, (1) im-not-ai 기반 호스트 LLM 윤문 오케스트레이션(prepare -> LLM -> polish)·국소 복원·5축/수치 보존 게이트, (2) 프로젝트별 도메인 기술용어 교정 학습·불확실 용어 검토 플래그, (3) 회사 양식(간섭 계층 L1~L4)과 문서분류를 합성한 --form-spec, 회차 렌더(build)·확정(finalize)과 Fail-Closed 발행 게이트를 제공한다."
+description: "독립 보고서 양식·윤문 관리 스킬. 2계층 설정(user_config/backend_config)과 멀티 회사 Culture Layer(active_culture)를 지원하며, (1) im-not-ai 기반 호스트 LLM 윤문 오케스트레이션(prepare -> LLM -> polish)·국소 복원·5축/수치 보존 게이트, (2) 프로젝트별 도메인 기술용어 교정 학습·불확실 용어 검토 플래그, (3) 회사 양식(간섭 계층 L1~L4)과 문서분류를 합성한 --form-spec, 회차 렌더(build)·확정(finalize)과 Fail-Closed 발행 게이트, (4) 공개등급별 비공개정보 매트릭스에 따른 차단 구문 바꾸기와 완성본 보고를 제공한다."
 license: MIT
 metadata:
-  version: "0.5.0"
+  version: "0.6.0"
   runtime: "Python 3.10+ stdlib only (zero external Python dependencies); build, finalize and export-check also run kami-ko, poppler-utils, LibreOffice and Microsoft Office"
   lineage: "2-tier config + multi-culture skeleton + host LLM orchestration over MIT-licensed im-not-ai core"
 ---
@@ -41,12 +41,12 @@ metadata:
    python3 -B scripts/rfm.py polish --input source.md --candidate-md candidate.md --output polished.md --report polish_report.json --diff polish.diff
    ```
    - 회사 윤문 규칙(`culture/local/<slug>/company_polish_rules.json`)에 걸린 문장은 삭제·수정을 허용하고, 남으면 `unresolved_aborts`로 올려 발행을 막는다(설명 `culture/README.md`).
-   - Culture PII 미들웨어(`culture/local/<slug>/pii_policy.json`, `enabled: true`일 때 활성): LangChain `PIIMiddleware` 패턴을 stdlib 전용으로 이식해 **본문·YAML frontmatter·펜스 코드블록·인라인 코드·표·링크** 전 영역을 검사한다. 남은 위반은 `unresolved_aborts`로 Fail-Closed 차단하고, `publish-check`에서 최종 **HTML·PDF·DOCX(본문·메타데이터)**까지 재검사한다.
+   - 윤문은 비공개정보를 보지 않는다. 공개등급이 정해지는 `build`에서 다룬다(아래 「비공개정보」).
    - 도메인 용어 사전(`confirmed` 자동 적용 / `uncertain` 원문 유지+플래그) → `im-not-ai` 국소 복원 3종 → 수치 보존·과변화(`max_change_rate_warn`/`abort`) 문단 롤백 → 5축 `verify_gates` 검증 → 구조 블록 바이트 복원.
 
-## 양식과 문서분류 고르기
+## 양식과 공개등급 고르기
 1. `rfm.py forms list`로 회사의 양식, 계층(`layer`), 산출 형식(`outputs`), 문서별 값(`values`)을 본다.
-2. 요청에 맞는 양식과 문서분류를 고르고 사용자에게 한 줄로 알린다. 예: `양식: 기본 보고서(report) · 문서분류: 내부용`. 판단하기 어려울 때만 묻는다.
+2. 요청에 맞는 양식을 고른다. 공개등급(문서분류)은 고르지 않는다. 사용자가 이미 말했으면 그대로 쓰고 다시 묻지 않는다. 말하지 않았으면 공개등급을 내부용·대외비·외부 배포용 중에서 사용자에게 묻는다. 내부용이라고 가정하지 않는다. 정해지면 한 줄로 알린다. 예: `양식: 기본 보고서(report) · 문서분류: 내부용`.
 3. `required`가 `true`인 값을 원고와 요청에서 찾아 `--set 키=값`으로 준다. 찾지 못한 값은 지어내지 않고 묻는다.
 
 | 계층 | 간섭 범위 |
@@ -61,17 +61,17 @@ metadata:
 
 | `--classification` | 쓰는 때 |
 |---|---|
-| `internal`(기본) | 내부용 |
-| `confidential` | 대외비 |
-| `external` | 외부 배포용. 사용자가 요청할 때만 `--mark-confidential`로 `CONFIDENTIAL` 바닥글을 넣는다 |
+| `internal` | 내부용. 비공개정보 매트릭스를 읽지 않는다 |
+| `confidential` | 대외비. 매트릭스의 `confidential` 칸을 적용한다 |
+| `external` | 외부 배포용. 매트릭스의 `external` 칸을 적용한다. 사용자가 요청할 때만 `--mark-confidential`로 `CONFIDENTIAL` 바닥글을 넣는다 |
 
-문서분류는 표지의 마지막 줄과 왼쪽 바닥글만 바꾼다. 문구는 `brand_profile.json`의 `classifications`에 있다. 표지 문구, 머리글·바닥글, CSS나 `--set` 값에 `CONFIDENTIAL`을 직접 적으면 거절하고, `--mark-confidential`을 준 때만 받는다. 문서 제목은 검사하지 않는다.
+양식에서는 문서분류가 표지의 마지막 줄과 왼쪽 바닥글만 바꾼다. 문구는 `brand_profile.json`의 `classifications`에 있다. 표지 문구, 머리글·바닥글, CSS나 `--set` 값에 `CONFIDENTIAL`을 직접 적으면 거절하고, `--mark-confidential`을 준 때만 받는다. 문서 제목은 검사하지 않는다.
 
 ## 문서 만들기 (`build` → `finalize`)
 호출한 프로젝트의 루트에서 이 스킬 폴더의 `scripts/rfm.py`를 절대 경로로 실행한다. 회차는 `temp/rfm-work/<원고 이름>/<번호>/`에, 확정한 문서만 `Generation_docs/`에 생긴다.
 
 1. 윤문을 마치고 원고 옆에 `facts.json`(원고의 문장·수치·표를 옮긴 대조 자료)을 둔다. 형식은 `kami-ko`의 `references/facts.md`에 있다.
-2. 위 절차로 양식과 문서분류를 고르고 한 줄로 알린 뒤 한 회차를 만든다.
+2. 위 절차로 양식과 공개등급을 정하고 한 줄로 알린 뒤 한 회차를 만든다.
    ```bash
    python3 -B <스킬 폴더>/scripts/rfm.py build polished.md --original source.md --polish-report polish_report.json \
      --form report --classification internal --set subtitle="부제"
@@ -83,11 +83,24 @@ metadata:
    {"schema_version": 1, "reviewer": "<에이전트>", "renderer": "office", "pages": [{"page": 1, "verdict": "ok"}, {"page": 2, "verdict": "clipped", "note": "표 끝 행"}]}
    ```
 5. 모두 `ok`면 `finalize`를 다시 실행한다. `package`가 정식 폴더다. 결함이 있으면 원고나 양식을 고쳐 2번부터 새 회차로 한다. 사용자가 간섭 없는 원본도 원하면 `--with-plain`을 준다. 윤문 전 원고를 `kami-ko`만으로 렌더한 결과가 `rfm/plain/`에 들어간다.
-6. 사용자에게 보이고 승인받은 뒤 `publish-check`를 실행한다. 이 스킬은 문서를 다른 폴더로 복사하지 않는다. 복사는 호출한 프로젝트가 한다.
+6. 문서와 함께 `pii` 보고를 사용자에게 알리고(아래 「비공개정보」), 승인받은 뒤 `publish-check`를 실행한다. 이 스킬은 문서를 다른 폴더로 복사하지 않는다. 복사는 호출한 프로젝트가 한다.
 
 - 원고 머리에 `date`가 있으면 `author`도 있어야 하고 회사 양식이 필요하다. 아니면 DOCX에 날짜가 빠져 대조가 실패하므로 렌더 전에 멈춘다.
 - `composer`가 있는 L4 양식이 아니면 원고에 PNG·JPG 그림을 넣지 않는다. `facts.json`과의 대조가 실패한다. 그림은 `kami-visual`로 넣는다.
-- 회사가 꺼져 있으면 L0이다. `--form`과 `--classification`을 주지 않는다.
+- 회사가 꺼져 있으면 L0이다. 공개등급을 묻지 않고 `--form`과 `--classification`을 주지 않는다.
+
+## 비공개정보 (항목 × 공개등급)
+무엇이 비공개이고 등급마다 `allow` · `warn` · `block` 중 무엇인지는 회사 폴더의 `pii_policy.json`에 있다. 형식과 등록 명령은 `culture/README.md`에 있다.
+
+1. `build`는 `block` 항목을 원고·`facts.json`·문서별 값·양식 문구·그림의 **사본**에서 대체 표현으로 바꾼 뒤 렌더한다. `finalize`는 문서 제목에서도 바꾼다. 원본 파일은 고치지 않는다. 내부용은 매트릭스를 읽지 않는다.
+2. 완성본을 다시 검사한 결과가 `build` · `finalize` · `publish-check` 출력의 `pii`와 회차의 `rfm/pii_report.json`에 있다. 발행을 막지 않는다. 다음 순서로 사용자에게 알린다.
+   - `not_replaced`: 바꾸지 못하고 남은 차단 구문. **가장 먼저** 위치와 함께 알린다. 원고나 양식을 고쳐 다시 `build`할 수 있으면 그렇게 한다.
+   - `replaced`: 무엇을 무엇으로 몇 번 바꿨는지. 작성기가 `facts.json`도 읽는 양식에서는 그 자리도 센다.
+   - `warnings`: 바꾸지 않고 남긴 항목. 그대로 둘지는 사용자가 정한다.
+   - `not_inspected`: 그림 속 글자처럼 읽지 못한 것. 검사하지 못했다고 말한다.
+3. 밖으로는 `distributable`에 있는 파일만 보낸다. 패키지 폴더째 보내지 않는다. `rfm/` · `assets/` · `build.json`에는 원래 구문과 로컬 경로가 남는다.
+4. 바꾼 뒤 렌더가 실패하면 오류에 바꾼 항목의 id가 있다. 바꾸지 않은 원고로 대신 만들지 않는다. 그 구문이 있는 자리의 원고를 고쳐 다시 `build`한다.
+5. 등록은 사용자가 말로 명시했을 때만 `pii add`로 하고 한 줄로 보고한다. 경고를 보고 스스로 등록하거나 등록을 권하지 않는다.
 
 ## 내보내기 검사
 DOCX·PPTX를 HTML·PDF·양식과 대조한다. `build`는 초안 검사를, `finalize`는 최종 검사를 스스로 한다. 검사만 다시 할 때 `export-check <회차> [--final]`을 쓴다. 회차 폴더의 구성은 `scripts/document_rounds.py`와 `scripts/export_check.py` 첫머리에 있다.
@@ -112,8 +125,11 @@ python3 -B scripts/rfm.py lexicon add --source "원문" --target "교정" --conf
 python3 -B scripts/rfm.py forms list                              # 회사의 양식 목록 (forms show <양식>은 하나만)
 python3 -B scripts/rfm.py form-spec --form report --classification internal --set subtitle="부제" --output form-spec.json
 python3 -B scripts/rfm.py export-check <회차> [--final]            # 내보내기 검사
-python3 -B scripts/rfm.py pii-scan <파일또는폴더> [--strict-external]  # Culture PII 전영역 검사 (--selftest 지원)
-# --form을 빼면 report, --classification을 빼면 internal이다. active_culture가 OFF면 안내만 반환하고, 활성이면 Fail-Closed다.
+python3 -B scripts/rfm.py pii show                                # 비공개정보 매트릭스 조회
+python3 -B scripts/rfm.py pii add --name "이름" --value "구문" --external block --replacement "[고객사]" --reason "이유"  # 등록·수정. 사용자가 명시했을 때만
+python3 -B scripts/rfm.py pii remove <id>                         # 항목 삭제. 사용자가 명시했을 때만
+python3 -B scripts/rfm.py pii check <파일 또는 폴더> --classification external  # 바꾸지 않고 검사만 한다
+# --form을 빼면 report다. 회사가 켜져 있으면 build와 form-spec에 --classification이 꼭 있어야 한다. active_culture가 OFF면 안내만 반환하고, 활성이면 Fail-Closed다.
 python3 -B scripts/rfm.py publish-check --build-json <패키지>/build.json --polish-report <패키지>/rfm/polish_report.json --user-approved
 # kami-ko deliver 품질 경고(visuals_coverage / table_svg_coverage)는 기본 Fail-Closed 차단하며, 예외 승인 시에만 --allow-deliver-warn-reason "<사유>"를 전달한다.
 # rfm/form.json이 tables: native면 table_svg_coverage를, 표 위주 양식 minutes·work-summary면 visuals_coverage를 적용하지 않고 deliver_warnings_not_applicable에 적는다.
@@ -128,4 +144,4 @@ python3 -B scripts/rfm.py publish-check --build-json <패키지>/build.json --po
 | `/rfm-term` | `[research\|add\|list] <표현/지시>` | `commands/rfm-term.md` | 어색한 직역·내부 용어 리서치 → 교정안 제안 → 승인 후 `domain_lexicon.json` 등록 |
 | `/rfm-guideline` | `[show\|add] <표지·문체·구조 지침>` | `commands/rfm-guideline.md` | 회사 공통 표지 CSS·`brand_profile.json`·`report_guidelines.md` 조회·추가 |
 | `/rfm-polish` | `<input.md> [--preset ...]` | `commands/rfm-polish.md` | `rfm.py prepare` → 호스트 LLM 윤문 → `rfm.py polish` + Diff·검토 플래그 리포트 |
-| `/rfm-publish` | `<polished.md> <title>` | `commands/rfm-publish.md` | 양식·문서분류 선택 → `build` 회차 → 쪽 그림 확인 → `finalize` 패키지 → 발행 게이트 판정 |
+| `/rfm-publish` | `<polished.md> <title>` | `commands/rfm-publish.md` | 양식 선택·공개등급 확인 → `build` 회차 → 쪽 그림 확인 → `finalize` 패키지 → 비공개정보 보고 → 발행 게이트 판정 |

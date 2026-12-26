@@ -52,7 +52,7 @@ culture/local/<company_slug>/
 
 - 항목은 `values`(정확한 구문, 대소문자 구분), `format`(내장 형식), `pattern`(정규식) 중 하나로 찾는다. `pattern`에는 `must_hit`·`must_pass` 예문이 있어야 한다.
 - `matrix`의 `confidential`과 `external`에 `allow`(허용) · `warn`(경고) · `block`(차단)을 적는다. 적지 않은 칸은 경고다. 내부용은 언제나 허용이므로 적지 않는다.
-- 차단한 구문은 `replacement`로 바꾼다. 적지 않으면 `[비공개]`다. 대체 표현 자체가 차단되는 항목은 거절한다.
+- 차단한 구문은 `build`와 `finalize`가 사본에서 `replacement`로 바꾼다. 적지 않으면 `[비공개]`다. 대체 표현 자체가 차단되는 항목은 거절한다.
 - 내장 형식 `email` · `kr_phone` · `kr_rrn` · `credit_card` · `local_path` · `secret`은 등록하지 않아도 경고한다. `url` · `ip` · `mac_address`는 등록했을 때만 찾는다.
 - 비밀번호나 토큰은 `values`에 적지 않고 `format: "secret"`으로 잡는다.
 - `allow`에 `value`와 `reason`으로 적은 구문 안에서 걸린 것은 무시한다.
@@ -69,9 +69,11 @@ python3 -B scripts/rfm.py pii check <파일 또는 폴더> --classification exte
 
 같은 이름으로 다시 `add`하면 준 값만 바뀐다. `--value`를 주면 구문 목록 전체를 바꾼다.
 
-`pii check`는 파일을 바꾸지 않고 검사만 한다. 걸린 값은 가리고 위치만 보인다. 그림 속 글자처럼 읽지 못한 것은 `not_inspected`에 나온다.
+`pii check`는 파일을 바꾸지 않고 검사만 한다. 걸린 값은 가리고 위치만 보인다. 그림 속 글자처럼 읽지 못한 것은 `not_inspected`에 나온다. 파일과 이유마다 한 줄이고, `count`가 자리 수, `where`가 첫 자리다. 한 폴더의 그림 파일은 한 줄로 묶는다. PDF의 메모·책갈피·그림 대체 텍스트는 읽지 못하므로 PDF마다 한 줄이 늘 있다.
+
+회사 로고 파일과 `extra_css_path` 파일의 글자는 바꾸지 않는다. 거기에 차단 구문이 있으면 `not_replaced`에 나온다.
 
 ## 새 프로젝트 적용 절차
 1. `python3 -B scripts/rfm.py culture init <company_slug>`로 회사 폴더를 만든다.
 2. 회사 공식 사명·로고 경로·표지/머리말·문서분류 문구·도메인 용어 사전을 채운다.
-3. `python3 -B scripts/rfm.py form-spec --culture <company_slug> --form report --set subtitle=<부제> --output <form-spec.json>`으로 로고·스키마 유효성을 검증한다. 문서는 `rfm.py build`로 만든다(`SKILL.md`의 「문서 만들기」).
+3. `python3 -B scripts/rfm.py form-spec --culture <company_slug> --form report --classification internal --set subtitle=<부제> --output <form-spec.json>`으로 로고·스키마 유효성을 검증한다. 문서는 `rfm.py build`로 만든다(`SKILL.md`의 「문서 만들기」).

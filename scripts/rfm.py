@@ -17,7 +17,6 @@ from config_loader import load_config
 from culture_resolver import init_culture, list_cultures, resolve_culture
 from domain_lexicon import add_or_update_entry, load_lexicon
 from form_overlay import CLASSIFICATIONS, build_form_spec
-import pii_middleware
 import pii_policy
 import pii_scan
 from polish_engine import polish_markdown, prepare_polish_bundle
@@ -34,7 +33,9 @@ def _add_common_config_args(parser: argparse.ArgumentParser) -> None:
 
 def _add_form_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--form", default=None, help="Form name from 'forms list' (default: report)")
-    parser.add_argument("--classification", choices=CLASSIFICATIONS, default=None, help="Default: internal")
+    parser.add_argument(
+        "--classification", choices=CLASSIFICATIONS, default=None, help="Required with a company; ask the user"
+    )
     parser.add_argument("--mark-confidential", action="store_true", help="Confidential footer on an external document")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="Document value of the form")
 
@@ -226,6 +227,16 @@ def _refuse_form_options(args: argparse.Namespace) -> None:
         raise ValueError("active_culture is OFF; a form or classification needs a company")
 
 
+def _classification(args: argparse.Namespace) -> str:
+    """Return the classification that was given. It decides what is private, so nobody may guess it."""
+    if args.classification is None:
+        raise ValueError(
+            "--classification is missing and has no default: ask the user whether the document is "
+            "internal (내부용), confidential (대외비) or external (외부 배포용)"
+        )
+    return args.classification
+
+
 def cmd_form_spec(args: argparse.Namespace) -> int:
     try:
         company_dir = Path(args.brand).resolve().parent if args.brand else _active_company_dir(args)
@@ -242,7 +253,7 @@ def cmd_form_spec(args: argparse.Namespace) -> int:
         spec = build_form_spec(
             company_dir,
             args.form or "report",
-            classification=args.classification or "internal",
+            classification=_classification(args),
             mark_confidential=args.mark_confidential,
             values=_document_values(args.set),
         )
@@ -260,7 +271,6 @@ def cmd_form_spec(args: argparse.Namespace) -> int:
 
 def cmd_publish_check(args: argparse.Namespace) -> int:
     try:
-        pii_policy_path: Path | None = None
         if args.culture_off:
             culture_active = False
         else:
@@ -269,15 +279,12 @@ def cmd_publish_check(args: argparse.Namespace) -> int:
             culture_active = args.culture_active or c_info["mode"] == "active"
             if c_info["policy_path"]:
                 refuse_retired_policy(Path(c_info["policy_path"]))
-            if c_info.get("pii_policy_path"):
-                pii_policy_path = Path(c_info["pii_policy_path"])
         verdict = evaluate_publish_gate(
             Path(args.build_json),
             Path(args.polish_report) if args.polish_report else None,
             user_approved=bool(args.user_approved),
             culture_active=culture_active,
             allow_deliver_warn_reason=args.allow_deliver_warn_reason,
-            pii_policy_path=pii_policy_path,
         )
     except Exception as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
@@ -327,43 +334,6 @@ def _pii_changes(args: argparse.Namespace) -> dict:
     return {**changes, "matrix": matrix} if matrix else changes
 
 
-def cmd_pii_scan(args: argparse.Namespace) -> int:
-    try:
-        if args.policy:
-            policy_path = Path(args.policy)
-        else:
-            cfg = load_config(**_cfg_kwargs(args))
-            c_info = resolve_culture(cfg["active_culture"], _RFM_ROOT, auto_scaffold=False)
-            if c_info["mode"] != "active" or not c_info.get("pii_policy_path"):
-                print(
-                    json.dumps(
-                        {"enabled": False, "clean": True, "reason": "No active culture pii_policy.json"},
-                        ensure_ascii=False,
-                        indent=2,
-                    )
-                )
-                return 0
-            policy_path = Path(c_info["pii_policy_path"])
-        policy = pii_middleware.load_policy(policy_path)
-        if args.selftest:
-            failures = pii_middleware.selftest(policy)
-            out = {"selftest_ok": not failures, "rules": len(policy.rules), "failures": failures}
-            print(json.dumps(out, ensure_ascii=False, indent=2))
-            return 0 if not failures else 2
-        if not args.target:
-            raise ValueError("Provide a file or folder target, or pass --selftest")
-        result = pii_middleware.scan_artifact_path(
-            Path(args.target),
-            policy,
-            strict_external=bool(args.strict_external),
-        )
-    except Exception as exc:
-        print(json.dumps({"error": str(exc), "fail_closed": True}, ensure_ascii=False), file=sys.stderr)
-        return 2
-    print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0 if result["clean"] else 2
-
-
 def cmd_export_check(args: argparse.Namespace) -> int:
     # Its file locks exist only on POSIX; the other commands must still run on Windows.
     import export_check
@@ -393,7 +363,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             choice = document_rounds.choose_form(
                 company_dir,
                 args.form or "report",
-                classification=args.classification or "internal",
+                classification=_classification(args),
                 mark_confidential=args.mark_confidential,
                 values=_document_values(args.set),
             )
@@ -553,14 +523,6 @@ def build_parser() -> argparse.ArgumentParser:
     for p_matrix_cmd in (p_m_show, p_m_add, p_m_remove, p_m_check):
         _add_common_config_args(p_matrix_cmd)
         p_matrix_cmd.set_defaults(func=cmd_pii)
-
-    p_pii = sub.add_parser("pii-scan", help="Scan Markdown or rendered HTML/PDF/DOCX artifacts against Culture PII policy")
-    p_pii.add_argument("target", nargs="?", default=None, help="File (.md/.html/.pdf/.docx) or folder to scan")
-    p_pii.add_argument("--policy", default=None, help="Explicit path to pii_policy.json")
-    p_pii.add_argument("--strict-external", action="store_true", help="Also fail if internal rfm/ or build.json files exist in folder")
-    p_pii.add_argument("--selftest", action="store_true", help="Run must_hit/must_pass self-test on the PII policy")
-    _add_common_config_args(p_pii)
-    p_pii.set_defaults(func=cmd_pii_scan)
 
     return parser
 
