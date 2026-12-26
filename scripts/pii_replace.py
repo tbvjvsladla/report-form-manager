@@ -47,6 +47,8 @@ class Replacer:
 
     Attributes:
         found: What was replaced, without the stand-ins.
+        left: What belongs to an item but stays, because the item runs over two blocks, and what the check of
+            the finished files cannot find.
         changed: The ids of all items that were replaced, also where that is not recorded. A replacer that
             another one returns adds to the same.
     """
@@ -70,6 +72,7 @@ class Replacer:
             stand_ins: Write a stand-in for each replacement, for a form program.
         """
         self.found = found
+        self.left = pii_scan.Findings()
         self.changed: dict[str, None] = {}  # A dict keeps the order.
         self._mermaid_drawings: dict[str, str] = {}  # Each picture as it was, with the new one.
         self._policy = policy
@@ -125,7 +128,9 @@ class Replacer:
     def _replaced_plain(
         self, text: str, encode: _Encode, file: str | None, where: Callable[[int], str]
     ) -> str:
-        places = self._chosen(pii_text.plain_readings(pii_text.Reading.of(text)))
+        # One line is searched as a block of the manuscript is, so that facts.json gets the same.
+        borders = None if "\n" in text else ()
+        places = self._chosen(pii_text.plain_readings(pii_text.Reading.of(text)), borders)
         for place in places:
             self._record(place, file, where)
         return _edited(text, [(place.start, place.end, encode(self._new(place))) for place in places])
@@ -142,15 +147,16 @@ class Replacer:
         """
         source = self._with_drawings(source, file)
         references = list(pictures.references(source)) if pictures else []
-        for _ in range(_PASSES):
-            edits = references + self._markdown_edits(source, file, [edit[:2] for edit in references])
+        for number in range(_PASSES):
+            done = [edit[:2] for edit in references]
+            edits = references + self._markdown_edits(source, file, done, is_first=number == 0)
             references = []
             if not edits:
                 break
             source = _edited(source, edits)
         return _quoted_front_matter(source)
 
-    def _markdown_edits(self, source: str, file: str, done: Sequence[_Span]) -> list[_Edit]:
+    def _markdown_edits(self, source: str, file: str, done: Sequence[_Span], *, is_first: bool) -> list[_Edit]:
         def where(position: int) -> str:
             return _line(source, position)
 
@@ -172,6 +178,8 @@ class Replacer:
         reading, _ = pii_text.split_embedded(shadow)
         borders = pii_text.block_borders(reading, markdown=True)
         places = self._chosen(pii_text.text_readings(reading), borders)
+        if is_first:
+            self._record_left(reading, borders, places, file, where, markdown=True)
         pairs = pii_text.paired_signs(reading, markdown=True) if places else []
         rewritten: set[_Span] = set()
         for place in places:
@@ -272,7 +280,7 @@ class Replacer:
             folder: Where the page lies. The addresses of pictures that are files there stay.
         """
         source = self._with_drawings(source, file)
-        for _ in range(_PASSES):
+        for number in range(_PASSES):
             shadow = source
             for match in _IMAGE_SOURCE.finditer(source):
                 if folder and (folder / html.unescape(match["path"])).is_file():
@@ -281,6 +289,8 @@ class Replacer:
             reading, _embedded = pii_text.split_embedded(shadow)
             borders = pii_text.block_borders(reading, markdown=False)
             places = self._chosen(pii_text.markup_readings(reading), borders)
+            if number == 0:
+                self._record_left(reading, borders, places, file, lambda at, source=source: _line(source, at))
             if not places:
                 break
             pairs = pii_text.paired_signs(reading, markdown=False)
@@ -392,6 +402,9 @@ class Replacer:
         if isinstance(value, list):
             return [self._facts(item, file, drawings, where) for item in value]
         if isinstance(value, dict):
+            if file:
+                for key, item in value.items():
+                    self._record_left_in_list(item, file, self._field(where, key))
             return {
                 key: item
                 if key in ("table", "visual") or (key in ("tables", "visuals") and isinstance(item, list))
@@ -411,6 +424,8 @@ class Replacer:
     def _derived(self, found: pii_scan.Findings, *, stand_ins: bool) -> Replacer:
         replacer = Replacer(self._policy, self._classification, self._program, found, stand_ins=stand_ins)
         replacer.changed = self.changed
+        if found is self.found:
+            replacer.left = self.left
         return replacer
 
     def replaces_in(self, text: str) -> bool:
@@ -426,13 +441,18 @@ class Replacer:
 
     # --- Places -----------------------------------------------------------------------------------
 
-    def _chosen(self, readings: Iterable[pii_text.Reading], borders: Sequence[int] = ()) -> list[pii_text.Place]:
+    def _chosen(
+        self, readings: Iterable[pii_text.Reading], borders: Sequence[int] | None = None
+    ) -> list[pii_text.Place]:
         """Returns the places to replace in text order; of those that overlap, the longest.
 
-        What runs over one of the `borders` stays, because the border would go with it. The check of the
-        finished files reports it.
+        With `borders` each block between them is searched alone. Else what runs over two blocks would take the
+        border away.
         """
-        places = pii_text.find_places(self._search, readings, borders)
+        if borders is None:
+            places = pii_text.find_places(self._search, readings)
+        else:
+            places = pii_text.find_in_blocks(self._search, readings, borders)
         blocked = [place for place in places if self._replaces(place.item.id)]
         chosen: list[pii_text.Place] = []
         for place in sorted(blocked, key=lambda place: place.start - place.end):
@@ -452,6 +472,60 @@ class Replacer:
         self.changed[place.item.id] = None
         if file is not None:
             self.found.add(place.item, file, where(place.start))
+
+    def _record_left(
+        self,
+        source: pii_text.Reading,
+        borders: Sequence[int],
+        chosen: Sequence[pii_text.Place],
+        file: str,
+        where: Callable[[int], str],
+        *,
+        markdown: bool = False,
+    ) -> None:
+        """Records what stays of the items that run over two blocks, unless the finished document still shows the item.
+
+        "Name | Title" can lose the title and keep the name, which nothing finds alone.
+        """
+        policy = dataclasses.replace(
+            self._policy,
+            items=tuple(item for item in self._policy.items if item.id in self._blocked),
+            unregistered_formats=(),
+        )
+        readings = pii_text.text_readings(source) if markdown else pii_text.markup_readings(source)
+        over = pii_text.find_over_borders(policy, readings, borders)
+        if not over:
+            return
+        shown = pii_text.shown(source, markdown=markdown)
+        for place in over:
+            rest: list[int] = []
+            pieces: list[str] = []
+            last: pii_text.Place | None = None
+            first = bisect.bisect_left(shown.starts, place.start)
+            for index in range(first, bisect.bisect_left(shown.starts, place.end)):
+                start, char = shown.starts[index], shown.text[index]
+                new = next((other for other in chosen if other.start <= start < other.end), None)
+                if new is None:
+                    pieces.append(char)
+                    if char.isalnum():
+                        rest.append(start)
+                elif new is not last:
+                    pieces.append(new.item.replacement)
+                last = new
+            text = pii_policy.as_read("".join(pieces).replace(pii_text.BREAK, "\n"))
+            if rest and all(hit.item.id != place.item.id for hit in pii_policy.find(policy, text)):
+                self.left.add(place.item, file, where(rest[0]))
+
+    def _record_left_in_list(self, value: Any, file: str, where: str) -> None:
+        """Does the same for the texts of a list in facts.json, such as the cells of a table."""
+        texts = list(_texts(value)) if isinstance(value, list) else []
+        if len(texts) < 2:
+            return
+        reading = pii_text.Reading.of(pii_text.BREAK.join(texts))
+        ends = [match.start() for match in re.finditer(pii_text.BREAK, reading.text)]
+        borders = [side for end in ends for side in (end, end + 1)]
+        chosen = self._chosen(pii_text.plain_readings(reading), borders)
+        self._record_left(reading, borders, chosen, file, lambda _: where)
 
     def _with_pairs(
         self, source: str, place: pii_text.Place, pairs: Sequence[pii_text.Pair], encode: _Encode
@@ -540,6 +614,15 @@ def _picture(svg: str) -> tuple[list[str], Counter[str]]:
     elements = list(ET.fromstring(svg).iter())
     texts = ["".join(element.itertext()) for element in elements if element.tag.endswith("}text")]
     return sorted(texts), Counter(element.tag for element in elements)
+
+
+def _texts(value: Any) -> Iterator[str]:
+    """Yields the texts of a list and of the lists in it."""
+    for item in value:
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, list):
+            yield from _texts(item)
 
 
 def _is_only_signs(source: str, start: int, end: int, signs: Sequence[_Span]) -> bool:

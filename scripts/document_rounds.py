@@ -182,6 +182,9 @@ def build_round(
     if choice.matrix is not None:
         replaced = [{**finding, "replacement": item.replacement} for item, finding in found.listed()]
         pii = _pii_report(folder, choice.form, classification, choice.matrix, policy, replaced)
+        if replacer:
+            left = [finding for _, finding in replacer.left.listed()]
+            pii["not_replaced"] = _with_left(pii["not_replaced"], left, pii["distributable"])
         _write_json(folder / "rfm/pii_report.json", pii)
     check = export_check.run_export_check(folder, final=False, export_tools=export_tools)
     return {"ok": check["ok"], "round": folder.relative_to(project).as_posix(), "check": check, "pii": pii}
@@ -265,6 +268,27 @@ def _pii_report(
         **{key: found[key] for key in ("not_replaced", "warnings", "not_inspected")},
         "distributable": names,
     }
+
+
+def _with_left(
+    found: list[dict[str, Any]], left: list[dict[str, Any]], distributable: list[str]
+) -> list[dict[str, Any]]:
+    """Return findings together with those that `left` has in sources.
+
+    The check of the finished files cannot find what stays in a source beside a replaced part, so a later check
+    has to keep it from the report before. Each location counts once.
+    """
+    joined = {finding["id"]: finding for finding in found}
+    for finding in left:
+        places = [place for place in finding["locations"] if place["file"] not in (*distributable, ".")]
+        if places:
+            old = joined.get(finding["id"], {"count": 0, "locations": []})
+            joined[finding["id"]] = {
+                **finding,
+                "count": old["count"] + len(places),
+                "locations": old["locations"] + places,
+            }
+    return list(joined.values())
 
 
 def _refuse_unverifiable_date(manuscript: Path, choice: FormChoice) -> None:
@@ -428,7 +452,9 @@ def _with_title(folder: Path, kept: dict[str, Any], subject: str, program: str) 
             "locations": old["locations"] + finding["locations"],
         }
     form = _read_json(folder / "rfm/form.json")
-    return subject, _pii_report(folder, form, classification, matrix, policy, list(replaced.values()), subject)
+    pii = _pii_report(folder, form, classification, matrix, policy, list(replaced.values()), subject)
+    pii["not_replaced"] = _with_left(pii["not_replaced"], kept["not_replaced"], pii["distributable"])
+    return subject, pii
 
 
 def _unchanged_original(folder: Path) -> Path:

@@ -12,6 +12,7 @@ import binascii
 import bisect
 import dataclasses
 import html
+import itertools
 import re
 import unicodedata
 import urllib.parse
@@ -25,6 +26,7 @@ BREAK = "\ufffc"
 
 _Span = tuple[int, int]
 _Edit = tuple[int, int, str]  # Start and end in the text of a reading, and what takes the place.
+_SPACE = re.compile(r"\s")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -152,13 +154,8 @@ class Embedded:
 # --- Searching -----------------------------------------------------------------------------------
 
 
-def find_places(policy: pii_policy.Policy, readings: Iterable[Reading], borders: Sequence[int] = ()) -> list[Place]:
-    """Finds every item in the readings of one source.
-
-    Args:
-        policy: The matrix.
-        readings: The readings.
-        borders: Positions in the source, in order, over which no place may run. `block_borders` gives them.
+def find_places(policy: pii_policy.Policy, readings: Iterable[Reading]) -> list[Place]:
+    """Finds every item in the readings of one source, also where it runs over two blocks.
 
     Returns:
         The places in source order. Places of one item never overlap each other, but those of two items may.
@@ -168,20 +165,64 @@ def find_places(policy: pii_policy.Policy, readings: Iterable[Reading], borders:
     for reading in map(_normalized, _with_decoded_addresses(readings)):
         # A phrase may run over a line break. A number or a pattern may not, or columns of
         # numbers would become card numbers.
-        phrases = re.sub(r"\s", " ", reading.text)
+        phrases = _SPACE.sub(" ", reading.text)
         lines = reading.text.replace(BREAK, "\n")
         allowed += [reading.pieces(*span) for span in pii_policy.allowed_spans(policy, phrases)]
         hits = [hit for hit in pii_policy.find(policy, phrases) if "values" in hit.item.fields]
         if not reading.phrases_only:
-            others = [hit for hit in pii_policy.find(policy, lines) if "values" not in hit.item.fields]
-            hits += others
-            if borders:
-                hits += _hits_within_blocks(policy, reading.text, others)
-        found += [Place(hit.item, reading.pieces(*_without_space(lines, hit.start, hit.end))) for hit in hits]
-
-    if borders:
-        found = _within_borders(found, borders)
+            hits += [hit for hit in pii_policy.find(policy, lines) if "values" not in hit.item.fields]
+        found += [_place(reading, hit) for hit in hits]
     return _united_places(place for place in found if not any(place.is_inside(pieces) for pieces in allowed))
+
+
+def find_in_blocks(policy: pii_policy.Policy, readings: Iterable[Reading], borders: Sequence[int]) -> list[Place]:
+    """Finds every item in each block alone, as if no other block were there.
+
+    facts.json holds each block as one line of text, so a line break in a block is a space.
+
+    Args:
+        policy: The matrix.
+        readings: The readings of one source; all keep its order.
+        borders: Positions in the source where a block starts or ends, in order. `block_borders` gives them.
+    """
+    allowed: list[tuple[_Span, ...]] = []
+    found: list[Place] = []
+    known: dict[str, tuple[list[_Span], list[pii_policy.Hit]]] = {}  # Most readings show a block alike.
+    for reading in map(_normalized, _with_decoded_addresses(readings)):
+        for block in _blocks(reading, borders):
+            text = _SPACE.sub(" ", block.text)
+            if text not in known:
+                known[text] = pii_policy.allowed_spans(policy, text), pii_policy.find(policy, text)
+            allowed += [block.pieces(*span) for span in known[text][0]]
+            found += [_place(block, hit) for hit in known[text][1]]
+    return _united_places(place for place in found if not any(place.is_inside(pieces) for pieces in allowed))
+
+
+def find_over_borders(policy: pii_policy.Policy, readings: Iterable[Reading], borders: Sequence[int]) -> list[Place]:
+    """Finds the items that run over a border of two blocks."""
+    return [
+        place
+        for place in find_places(policy, readings)
+        if bisect.bisect_right(borders, place.start) < bisect.bisect_left(borders, place.end)
+    ]
+
+
+def _blocks(reading: Reading, borders: Sequence[int]) -> Iterator[Reading]:
+    cuts = {bisect.bisect_left(reading.starts, border) for border in borders}
+    cuts |= {side for match in re.finditer(BREAK, reading.text) for side in match.span()}
+    for start, end in itertools.pairwise(sorted({0, *cuts, len(reading.text)})):
+        if not reading.text[start:end].strip(f"{BREAK} \t\r\n"):
+            continue
+        yield reading.part(start, end)
+
+
+def _place(reading: Reading, hit: pii_policy.Hit) -> Place:
+    """Returns the place of a hit without the space around it. A pattern may take that, but it can part two blocks."""
+    start, end = hit.start, hit.end
+    text = reading.text[start:end].replace(BREAK, " ")
+    if not text.isspace():
+        start, end = start + len(text) - len(text.lstrip()), end - len(text) + len(text.rstrip())
+    return Place(hit.item, reading.pieces(start, end))
 
 
 def _united_places(found: Iterable[Place]) -> list[Place]:
@@ -202,47 +243,6 @@ def _united_places(found: Iterable[Place]) -> list[Place]:
     for others in last.values():
         places += others
     return sorted(places, key=lambda place: (place.start, place.end))
-
-
-def _hits_within_blocks(
-    policy: pii_policy.Policy, text: str, hits: Iterable[pii_policy.Hit]
-) -> Iterator[pii_policy.Hit]:
-    """Yields what a hit that runs over several blocks hides: the hits of its item in each block alone."""
-    for hit in hits:
-        if BREAK not in text[hit.start : hit.end]:
-            continue
-        end = text.find(BREAK, hit.end)
-        blocks = re.compile(f"[^{BREAK}]+").finditer(
-            text, text.rfind(BREAK, 0, hit.start) + 1, len(text) if end < 0 else end
-        )
-        for block in blocks:
-            for inner in pii_policy.find(policy, block.group()):
-                if inner.item.id == hit.item.id:
-                    yield pii_policy.Hit(hit.item, block.start() + inner.start, block.start() + inner.end)
-
-
-def _within_borders(places: Iterable[Place], borders: Sequence[int]) -> list[Place]:
-    """Leaves out the places that run over a border, and those that are only the start of such a place.
-
-    Without its start, "Contact:" in one cell, the rest in the next cell would stay and nothing would find it.
-    A phrase has no such rest.
-    """
-    within: list[Place] = []
-    cut: set[tuple[str, int]] = set()
-    for place in places:
-        if bisect.bisect_right(borders, place.start) >= bisect.bisect_left(borders, place.end):
-            within.append(place)
-        elif "values" not in place.item.fields:
-            cut.add((place.item.id, place.start))
-    return [place for place in within if (place.item.id, place.start) not in cut]
-
-
-def _without_space(text: str, start: int, end: int) -> _Span:
-    """Leaves out the space around a hit. A pattern may take it, but it can hold two blocks apart."""
-    hit = text[start:end]
-    if hit.isspace():
-        return start, end
-    return start + len(hit) - len(hit.lstrip()), end - len(hit) + len(hit.rstrip())
 
 
 def _united(spans: Iterable[_Span]) -> tuple[_Span, ...]:
@@ -298,10 +298,10 @@ def _normalized(reading: Reading) -> Reading:
 
 # --- Reading Markdown, data and code -------------------------------------------------------------
 
-_BLOCK_ENDS = re.compile(r"^#{1,6}[ \t][^\n]*(\n)|(\n[ \t\r]*\n)", re.MULTILINE)
+# The end of a heading, which only stands after an empty line, and an empty line.
+_BLOCK_ENDS = re.compile(r"(?:\A|(?<=\n\n)|(?<=---\n))#{1,6}[ \t][^\n]*(\n)|(\n[ \t\r]*\n)")
 _ESCAPES = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|([\"\\/bfnrt]))")
 _ESCAPED = {"b": " ", "f": "\n", "n": "\n", "r": "\n", "t": "\t"}
-_QUOTE_MARKS = re.compile(r"^[ \t]*>[> \t]*", re.MULTILINE)
 _CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)[^\ufffc]*?(?<!`)(\1)(?!`)")
 _LINK = re.compile(
     r"(!?\[)(?:[^\[\]\ufffc]|\[[^\[\]\ufffc]*\])*"
@@ -310,20 +310,25 @@ _LINK = re.compile(
 # Pandoc also reads "\ " as a space and a backslash at the end of a line as a line break.
 _EMPHASIS = re.compile(r"\\([!-/:-@\[-`{-~ \n])|\*+|_+|~+|\ufffc")
 
-# The signs at the start and end of a line that are no part of it, and the borders of table cells.
-_LINE_MARKS = re.compile(
-    r"(?:^|(?<=\ufffc))[ \t]*(?:(?:[-*+:]|\d{1,9}[.)]|#{1,6}|\[\^[^\]\s]+\]:)[ \t]+|>[ \t]*)+"
-    r"|[ \t]+#+[ \t]*(?=\n|\ufffc|\Z)|\|",
-    re.MULTILINE,
-)
-_FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n.*?\n(?:---|\.\.\.)(?=\s|\ufffc|\Z)", re.DOTALL)
-# A line that starts an item or a row, a line that is a block of its own, and the second line of a table.
-_STARTS_ITEM = re.compile(r"[ \t>]*(?:[-*+:]|#\.|\(?\d{1,9}[.)]|\[\^[^\]\s]+\]:)[ \t]")
-_STARTS_FIELD = re.compile(r"[ \t]*(?:-|[\w.-]+:)(?:\s|\Z)")
-_IS_ALONE = re.compile(r"[ \t>]*(?:#{1,6}[ \t].*|\|.*)|[\W_]*", re.DOTALL)
-_TABLE_RULE = re.compile(r"[ \t>]*(?=[^|+]*[|+])[|+]?[ \t]*:?-+:?[ \t]*(?:[|+][ \t]*:?-+:?[ \t]*)*[|+]?\s*")
+# How Pandoc reads the start of a line, with the extensions that kami-ko gives it.
+_ITEM = re.compile(r"([ \t]*)(?:[-*+]|#\.|\(?(?:\d{1,9}|[a-z])\)|(?:\d{1,9}|[a-z])\.|[A-Z]\.(?=[ \t]{2}))(?:[ \t]+|\Z)")
+_DEFINITION = re.compile(r" {0,3}[:~][ \t]+")
+_NOTE = re.compile(r" {0,3}\[\^[^\]\s]+\]:[ \t]*")
+_QUOTE = re.compile(r" {0,3}>[> \t]*")
+_HEADING = re.compile(r"[ \t]*#{1,6}[ \t]+")
+_HEADING_END = re.compile(r"[ \t]+#+[ \t\r]*\Z")
+_UNDERLINE = re.compile(r"(?:=+|-+)\s*")
+# A rule or a fence.
+_LINE = re.compile(r"[ \t]*(?:([-*_])[ \t]*(?:\1[ \t]*){2,}|(?:`{3,}|~{3,}|:{3,}).*)\s*", re.DOTALL)
+_LINE_OF_VERSE = re.compile(r"\|(?:[ \t]|\Z)")
+_TABLE_RULE = re.compile(r"[ \t]*(?=[^|+]*[|+])[|+]?[ \t]*:?-+:?[ \t]*(?:[|+][ \t]*:?-+:?[ \t]*)*[|+]?\s*")
+_GRID = re.compile(r"[ \t]*\+(?:[-=:]+\+)+\s*")
 _CELL_BORDER = re.compile(r"(`+).*?\1|\\.|(\|)")  # Not in code and not escaped.
-_FRONT_MATTER_MARKS = re.compile(r"""^[ \t-]*(?:[\w.-]+:[ \t]+)?["']?|["']?[ \t]*$""", re.MULTILINE)
+_FIELD = re.compile(
+    r"[ \t]*(?:(?:-[ \t]+)+(?:[\w.-]+:(?:[ \t]+|\Z))?|[\w.-]+:(?:[ \t]+|\Z)|-\Z)[\"']?(?:[|>][-+\d]*\s*\Z)?"
+)
+_FIELD_END = re.compile(r"[\"'][ \t\r]*\Z")
+_FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n.*?\n(?:---|\.\.\.)(?=\s|\ufffc|\Z)", re.DOTALL)
 
 
 def text_readings(text: Reading) -> Iterator[Reading]:
@@ -350,10 +355,8 @@ def _unescaped(match: re.Match[str]) -> str:
 
 
 def _without_markdown(text: Reading) -> tuple[Reading, list[Pair]]:
-    """Takes away the signs of Markdown that a reader does not see, and returns those that belong together."""
+    """Takes away the signs in a line of Markdown that a reader does not see, and returns those that belong together."""
     pairs: list[Pair] = []
-    text = text.edited((*match.span(), "") for match in _QUOTE_MARKS.finditer(text.text))
-
     spans = list(_CODE_SPAN.finditer(text.text))
     pairs += [_pair(text, "code", match.span(1), match.span(2)) for match in spans]
     text = text.edited(edit for match in spans for edit in ((*match.span(1), ""), (*match.span(2), "")))
@@ -370,13 +373,167 @@ def _without_markdown(text: Reading) -> tuple[Reading, list[Pair]]:
     return text.edited(edits), pairs
 
 
-def _with_bare_lines(text: Reading) -> Reading:
-    """Sets the signs of headings, lists, tables and front matter apart, so that a pattern finds a whole line."""
-    front = _FRONT_MATTER.match(text.text)
-    end = front.end() if front else 0
-    edits = [match.span() for match in _FRONT_MATTER_MARKS.finditer(text.text, 0, end) if match.group()]
-    edits += [match.span() for match in _LINE_MARKS.finditer(text.text, end)]
-    return text.edited((*span, BREAK) for span in edits)
+@dataclasses.dataclass
+class _Outline:
+    """Where the blocks of a Markdown text are, by positions in the text.
+
+    Attributes:
+        borders: Line breaks at which a block ends, and the borders of table cells.
+        quotes: Signs at the start of the lines of a quote.
+        marks: Other signs that are no part of a block: of headings, items, tables and fields.
+    """
+
+    borders: list[int] = dataclasses.field(default_factory=list)
+    quotes: list[_Span] = dataclasses.field(default_factory=list)
+    marks: list[_Span] = dataclasses.field(default_factory=list)
+
+
+class _Outliner:
+    """Follows the lines of a Markdown text as Pandoc does.
+
+    In a paragraph, "#", ">" and "|" at the start of a line are text. Only an item of a list ends a paragraph
+    without an empty line.
+    """
+
+    def __init__(self, text: Reading) -> None:
+        self.outline = _Outline()
+        front = _FRONT_MATTER.match(text.text)
+        self._front_end = front.end() if front else 0
+        # The line break of a <br> is longer in the source. The same item or cell goes on after it.
+        shown = "".join(
+            " " if char == "\n" and text.ends[index] - text.starts[index] > 1 else char
+            for index, char in enumerate(text.text)
+        )
+        self._lines = list(re.finditer(r"([^\n\ufffc]*)([\n\ufffc]|\Z)", shown))
+        self._paragraph = 0  # Lines of the open paragraph so far.
+        self._in_list = self._in_quote = self._in_verse = self._in_table = self._was_table = False
+
+    def read(self) -> _Outline:
+        for index, line in enumerate(self._lines):
+            follows = index > 0 and self._lines[index - 1][2] == "\n"
+            if not follows:
+                self._close()
+                self._in_list = self._in_quote = False
+            goes_on = self._field(index) if line.start() < self._front_end else self._line(index)
+            if follows and not goes_on:
+                self.outline.borders.append(line.start() - 1)
+        self.outline.borders.sort()
+        return self.outline
+
+    def _close(self) -> None:
+        self._paragraph = 0
+        self._in_verse = self._in_table = False
+
+    def _field(self, index: int) -> bool:
+        """Reads a line of the front matter, and returns whether it goes on with the line before."""
+        line = self._lines[index]
+        mark = _FIELD.match(line[1])
+        if not mark and line[1].strip() not in ("---", "..."):
+            return True
+        if mark:
+            self.outline.marks.append((line.start(), line.start() + mark.end()))
+        last = self._lines[index - 1] if index else None
+        end = _FIELD_END.search(last[1]) if last else None
+        if last and end:
+            self._mark(last.start() + end.start(), last.start() + end.end())
+        return False
+
+    def _mark(self, start: int, end: int) -> None:
+        if start < end and not (self.outline.marks and start < self.outline.marks[-1][1]):
+            self.outline.marks.append((start, end))
+
+    def _line(self, index: int) -> bool:
+        """Reads a line, and returns whether it goes on with the paragraph before."""
+        line = self._lines[index]
+        position = line.start()
+        if (self._in_quote or not self._paragraph) and (quote := _QUOTE.match(line[1])):
+            self.outline.quotes.append((position, position + quote.end()))
+            position += quote.end()
+            self._in_quote = True
+        text = line.string[position : line.end(1)]
+        if not text.strip():
+            self._close()
+            return False
+        if self._in_table and (text.lstrip().startswith("+") or "|" in text):
+            self._row(position, text)
+            return False
+        if self._in_table:
+            self._close()
+            self._was_table = True
+        if self._paragraph and not self._ends_paragraph(text):
+            self._paragraph += 1
+            if sign := self._in_verse and _LINE_OF_VERSE.match(text):
+                self.outline.quotes.append((position, position + sign.end()))
+            return True
+        self._start(index, position)
+        return False
+
+    def _ends_paragraph(self, text: str) -> bool:
+        if self._in_verse:
+            return not _LINE_OF_VERSE.match(text) and not text[0].isspace()
+        item = _ITEM.match(text)
+        if item and (self._in_list or self._in_quote or len(item[1].expandtabs(4)) < 4):
+            return True
+        # A line with ":" parts paragraphs, but only the one after a single line is a definition.
+        return bool(
+            _DEFINITION.match(text)
+            or (self._paragraph == 1 and _UNDERLINE.fullmatch(text))
+            or text.lstrip().startswith("```")
+        )
+
+    def _start(self, index: int, position: int) -> None:
+        """Reads a line at which a block starts."""
+        end = self._lines[index].end(1)
+        string = self._lines[index].string
+        is_second = self._paragraph == 1
+        after_table, self._was_table = self._was_table, False
+        self._close()
+        start = position
+        below = self._lines[index + 1][1] if self._lines[index][2] == "\n" else ""
+        if self._in_quote:
+            below = _QUOTE.sub("", below, count=1)
+        is_underlined = below and _UNDERLINE.fullmatch(below)  # Then "1." belongs to the heading.
+        while position < end and not is_underlined:
+            text = string[position:end]
+            if _LINE.fullmatch(text) or (is_second and _UNDERLINE.fullmatch(text)):
+                self._mark(start, end)
+                return
+            mark = _ITEM.match(text)
+            self._in_list |= mark is not None
+            if not mark:
+                mark = _NOTE.match(text)
+                self._in_list |= mark is not None
+                mark = mark or (_DEFINITION.match(text) if is_second or after_table else None)
+            if not mark and position > start:
+                mark = _QUOTE.match(text)
+            if not mark:
+                break
+            position += mark.end()
+            is_second = after_table = False
+        text = string[position:end]
+        if heading := _HEADING.match(text):
+            self._mark(start, position + heading.end())
+            if tail := _HEADING_END.search(string, position + heading.end(), end):
+                self._mark(*tail.span())
+            return
+        self._mark(start, position)
+        if _GRID.fullmatch(text) or ("|" in text and _TABLE_RULE.fullmatch(below)):
+            self._in_table = True
+            self._row(position, text)
+        elif text.strip():
+            self._paragraph = 1
+            if verse := _LINE_OF_VERSE.match(text):
+                self._in_verse = True
+                self.outline.quotes.append((position, position + verse.end()))
+
+    def _row(self, position: int, text: str) -> None:
+        if _GRID.fullmatch(text) or _TABLE_RULE.fullmatch(text):
+            self._mark(position, position + len(text))
+            return
+        for border in _CELL_BORDER.finditer(text):
+            if border[2]:
+                self.outline.borders.append(position + border.start())
+                self._mark(position + border.start(), position + border.end())
 
 
 def _pair(text: Reading, kind: str, opener: tuple[int, int], closer: tuple[int, int]) -> Pair:
@@ -438,11 +595,18 @@ _NEW_LINE = re.compile(r"\s(?:x|y|dy)\s*=")  # A <tspan> with a position of its 
 
 
 def markup_readings(text: Reading, *, markdown: bool = False) -> Iterator[Reading]:
-    """Yields the readings of HTML or SVG: what it shows, its tags, its comments and its scripts."""
+    """Yields the readings of HTML or SVG: what it shows, its tags, its comments and its scripts.
+
+    With `markdown` the first one is what it shows with the signs of blocks set apart.
+    """
     visible, tags, hidden, _ = _markup_parts(text)
     if markdown:
-        visible = _without_markdown(visible)[0]
-        yield without_entities(_with_bare_lines(visible))
+        # Once with the signs of headings, items, tables and fields set apart, so that a pattern finds a whole line.
+        outline = _Outliner(visible).read()
+        quotes = [(*span, "") for span in outline.quotes]
+        bare = visible.edited(sorted([*quotes, *((*span, BREAK) for span in outline.marks)]))
+        yield without_entities(_without_markdown(bare)[0])
+        visible = _without_markdown(visible.edited(quotes))[0]
     yield without_entities(visible)
     yield without_entities(tags)
     for part in hidden:
@@ -452,7 +616,10 @@ def markup_readings(text: Reading, *, markdown: bool = False) -> Iterator[Readin
 def paired_signs(text: Reading, *, markdown: bool) -> list[Pair]:
     """Finds the tags, and in Markdown also the other signs, that a reader does not see and that come in pairs."""
     visible, _, _, pairs = _markup_parts(_with_blocks_apart(text) if markdown else text)
-    return pairs + _without_markdown(visible)[1] if markdown else pairs
+    if not markdown:
+        return pairs
+    quotes = _Outliner(visible).read().quotes
+    return pairs + _without_markdown(visible.edited((*span, "") for span in quotes))[1]
 
 
 def block_borders(text: Reading, *, markdown: bool) -> list[int]:
@@ -464,31 +631,13 @@ def block_borders(text: Reading, *, markdown: bool) -> list[int]:
     visible = _markup_parts(_with_blocks_apart(text) if markdown else text)[0]
     signs = [index for index, char in enumerate(visible.text) if char == BREAK]
     if markdown:
-        signs += _line_and_cell_borders(visible)
+        signs += _Outliner(visible).read().borders
     return sorted({side for index in signs for side in visible.source_span(index, index + 1)})
 
 
-def _line_and_cell_borders(text: Reading) -> Iterator[int]:
-    """Yields the line breaks of Markdown at which a block ends, and the borders of table cells."""
-    front = _FRONT_MATTER.match(text.text)
-    # The line break of a <br> is longer in the source. The same item or cell goes on after it.
-    shown = "".join(
-        " " if char == "\n" and text.ends[index] - text.starts[index] > 1 else char
-        for index, char in enumerate(text.text)
-    )
-    lines = list(re.finditer(r"([^\n\ufffc]*)([\n\ufffc]|\Z)", shown))
-    was_alone = is_table = False
-    for index, line in enumerate(lines):
-        follows = index > 0 and lines[index - 1][2] == "\n"
-        is_head = "|" in line[1] and line[2] == "\n" and _TABLE_RULE.fullmatch(lines[index + 1][1])
-        is_table = bool(is_head or _TABLE_RULE.fullmatch(line[1]) or (is_table and follows and "|" in line[1]))
-        is_alone = is_table or _IS_ALONE.fullmatch(line[1]) is not None
-        starts = _STARTS_FIELD if front and line.start() < front.end() else _STARTS_ITEM
-        if follows and (was_alone or is_alone or starts.match(line[1])):
-            yield line.start() - 1
-        if is_table or line[1].lstrip(" \t>").startswith("|"):
-            yield from (border.start(2) + line.start() for border in _CELL_BORDER.finditer(line[1]) if border[2])
-        was_alone = is_alone
+def shown(text: Reading, *, markdown: bool) -> Reading:
+    """Returns the reading in which a text looks as in the finished document."""
+    return next(markup_readings(_with_blocks_apart(text) if markdown else text, markdown=markdown))
 
 
 def markup_spans(text: str) -> Iterator[tuple[str, int, int]]:
