@@ -136,8 +136,15 @@ class Embedded:
     end: int
 
 
+def line_at(text: str, position: int) -> str:
+    """Returns the name of the line in which a position of a text lies."""
+    return f"line {text.count(chr(10), 0, position) + 1}"
+
+
 def find_places(policy: pii_policy.Policy, readings: Iterable[Reading]) -> list[Place]:
-    """Finds every item in the readings of one source, also where it runs over two blocks.
+    """Finds every item in the readings of one source.
+
+    BREAK ends a phrase, and for a number or a pattern it is the end of a line.
 
     Returns:
         The places in source order. Places of one item never overlap each other, but those of two items may.
@@ -145,7 +152,7 @@ def find_places(policy: pii_policy.Policy, readings: Iterable[Reading]) -> list[
     allowed: list[tuple[_Span, ...]] = []
     found: list[Place] = []
     for reading in map(_normalized, _with_decoded_addresses(readings)):
-        # A phrase may run over a line break. A number or a pattern may not, or columns of
+        # A line break is a space in a phrase. For a number or a pattern it stays a line break, or columns of
         # numbers would become card numbers.
         phrases = _SPACE.sub(" ", reading.text)
         lines = reading.text.replace(BREAK, "\n")
@@ -281,7 +288,7 @@ _TYPED = re.compile(f"[{''.join(TYPED)}]")
 _ESCAPES = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|([\"\\/bfnrt]))")
 _ESCAPED = {"b": " ", "f": "\n", "n": "\n", "r": "\n", "t": "\t"}
 _EMPTY_LINE = re.compile(r"\n[ \t\r]*\n")
-# The signs of Markdown that part texts, and those inside of a text.
+# Common signs of Markdown that part texts, and those inside of a text.
 _SIGNS = re.compile(
     r"""(?P<border>^[ \t>]*(?:(?:[-*+]|\d+[.)]|\#{1,6})[ \t]+)+ | [ \t]+\#+[ \t]*$ | \|
         | ^[\w.-]+:[ \t]+["']? | ["'][ \t]*$)
@@ -294,8 +301,8 @@ _SIGNS = re.compile(
 def text_readings(text: Reading) -> Iterator[Reading]:
     """Yields the readings of a text that may be Markdown, data or code: as it is written, and as a reader may see it.
 
-    They are for a check, which has no Pandoc and any kind of file. It drops all that may be a sign of Markdown: a
-    false alarm is seen, a missed item is not. pii_markdown finds what is replaced.
+    They are for a check, of any kind of file. The signs of Markdown in `_SIGNS` are dropped in one of them, but
+    other notations of Markdown stay. In a file of Markdown that Pandoc reads, only Pandoc tells what is shown.
     """
     text = text.edited((*match.span(), f"\n{BREAK}\n") for match in _EMPTY_LINE.finditer(text.text))
     for variant in plain_readings(text):

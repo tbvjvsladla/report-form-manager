@@ -321,7 +321,8 @@ def _pii_check(args: argparse.Namespace, policy_path: Path) -> dict:
         result = {"not_replaced": [], "warnings": [], "inspected": 0, "not_inspected": [], "result": "not_applied"}
     else:
         policy = {"path": str(policy_path.resolve()), "exists": policy_path.exists()}
-        result = pii_scan.check(Path(args.path), pii_policy.load_policy(policy_path), args.classification)
+        export_tools = load_config(**_cfg_kwargs(args))["export_tools"]
+        result = pii_scan.check(Path(args.path), pii_policy.load_policy(policy_path), args.classification, export_tools)
     return {"classification": args.classification, "policy": policy, **result}
 
 

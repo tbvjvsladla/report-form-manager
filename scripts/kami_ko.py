@@ -60,7 +60,7 @@ def pandoc(program: str) -> str:
     Raises:
         KamiKoError: kami-ko does not run.
     """
-    if Path(program).resolve().is_relative_to(_SIBLING):
+    if Path(program).resolve().is_relative_to(_SIBLING.resolve()):
         packages = (_SIBLING / "runtime/.venv").glob("[Ll]ib/**/site-packages/pypandoc/files")
         found = next((path for folder in packages if (path := shutil.which("pandoc", path=folder))), None)
         if found:

@@ -53,7 +53,6 @@ _MAX_EXAMPLE_LENGTH = 60
 _HANGUL_RE = re.compile(r"[가-힣ㄱ-ㆎ]")
 _LATIN_RE = re.compile(r"[A-Za-z0-9]")
 _INVISIBLE_RE = re.compile(r"[\s\u00ad\u200b-\u200d\u2060\ufeff]+")
-_FONT_FAMILY = "Pretendard"
 # The names PDF files use for the Korean names of Windows fonts.
 _FONT_ALIASES = {"맑은고딕": "malgungothic", "바탕": "batang", "돋움": "dotum", "굴림": "gulim", "궁서": "gungsuh"}
 

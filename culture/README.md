@@ -71,9 +71,9 @@ python3 -B scripts/rfm.py pii check <파일 또는 폴더> --classification exte
 
 같은 이름으로 다시 `add`하면 준 값만 바뀐다. `--value`를 주면 구문 목록 전체를 바꾼다.
 
-`pii check`는 파일을 바꾸지 않고 검사만 한다. 걸린 값은 가리고 위치만 보인다. 폴더를 검사할 때 `X.print.svg` 옆에 원본 `X.svg`가 있으면 원본의 글자를 읽는다.
+`pii check`는 파일을 바꾸지 않고 검사만 한다. 걸린 값은 가리고 위치만 보인다. 폴더를 검사할 때 `X.print.svg` 옆에 원본 `X.svg`가 있으면 원본의 글자를 읽는다. `.md`는 kami-ko의 Pandoc으로 읽어, 강조·링크·각주 같은 기호로 나뉜 구문도 찾는다.
 
-화소로 된 그림이나 글자를 도형으로 그린 그림처럼 읽지 못한 것은 `not_inspected`에 나온다. `not_inspected`는 파일과 이유마다 한 줄이고, `count`가 자리 수, `where`가 첫 자리다. 한 폴더의 그림 파일은 한 줄로 묶는다. PDF의 메모·책갈피·그림 대체 텍스트와 도형으로 그린 글자는 읽지 못하므로, 본문을 읽은 PDF에도 한 줄이 나온다.
+화소로 된 그림이나 글자를 도형으로 그린 그림처럼 읽지 못한 것은 `not_inspected`에 나온다. `not_inspected`는 파일과 이유마다 한 줄이고, `count`가 자리 수, `where`가 첫 자리다. 한 폴더의 그림 파일은 한 줄로 묶는다. PDF의 메모·책갈피·그림 대체 텍스트와 도형으로 그린 글자는 읽지 못하므로, 본문을 읽은 PDF에도 한 줄이 나온다. kami-ko가 없거나 Pandoc이 거절한 `.md`는 적힌 글자로만 검사하고 `not_inspected`에 적는다.
 
 회사 로고 파일과 `extra_css_path` 파일의 글자는 바꾸지 않는다. 거기서 읽은 차단 구문은 `not_replaced`에, 화소로 된 로고는 `not_inspected`에 나온다.
 

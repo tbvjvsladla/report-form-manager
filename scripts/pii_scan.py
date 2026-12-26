@@ -19,12 +19,15 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import kami_ko
 import pii_drawings
+import pii_markdown
 import pii_policy
 import pii_text
 
 _OFFICE = {".docx", ".docm", ".dotx", ".dotm", ".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".ppsm"}
 _MARKUP = {".html", ".htm", ".xhtml", ".svg", ".xml"}
+_MARKDOWN = {".md", ".markdown"}
 _MARKUP_START = re.compile(r"\s*<(?:!doctype|\?xml|html|svg)\b", re.IGNORECASE)
 _PICTURES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ico", ".emf", ".wmf", ".avif"}
 # Fonts hold no text of the document. ".odttf" and ".fntdata" are the fonts inside DOCX and PPTX.
@@ -43,8 +46,12 @@ _NEVER_READ_IN_PDF = "comments, bookmarks, alternative texts of pictures, and wo
 _SHAPES_SUFFIX = ".print.svg"
 
 
-def check(target: Path, policy: pii_policy.Policy, classification: str) -> dict[str, Any]:
+def check(
+    target: Path, policy: pii_policy.Policy, classification: str, export_tools: Mapping[str, Any]
+) -> dict[str, Any]:
     """Checks a file, or a folder with everything below it, for a classification that is not internal.
+
+    The Pandoc of the kami-ko that `export_tools` of the user config names reads the Markdown.
 
     Returns:
         not_replaced: Findings {id, name, count, locations} of the blocked items.
@@ -60,6 +67,7 @@ def check(target: Path, policy: pii_policy.Policy, classification: str) -> dict[
     if not target.exists():
         raise FileNotFoundError(f"File or folder not found: {target}")
     scan = _Scan(policy, classification)
+    scan.export_tools = export_tools
     name = os.path.basename(os.path.abspath(target))
     if target.is_dir():
         scan.drawings = _drawings(target)
@@ -117,7 +125,6 @@ def masked(name: str, policy: pii_policy.Policy, classification: str) -> str:
 class _Finding:
     item: pii_policy.Item
     count: int = 0
-    # A dict keeps the order and holds each location once.
     locations: dict[tuple[str, str], None] = dataclasses.field(default_factory=dict)
 
 
@@ -166,12 +173,14 @@ class _Scan:
         inspected: The number of files that were read.
         drawings: Drawings by the content of a file that shows them as shapes or pixels.
         has_all_drawings: Whether every drawing of the document is there.
+        export_tools: Names the kami-ko to use.
     """
 
     def __init__(self, policy: pii_policy.Policy, classification: str) -> None:
         self.inspected = 0
         self.drawings: Mapping[bytes, _Drawing] = {}
         self.has_all_drawings = False
+        self.export_tools: Mapping[str, Any] = {}
         self._policy = policy
         self._classification = classification
         self._findings = Findings()
@@ -179,8 +188,11 @@ class _Scan:
 
     def search(self, readings: Iterable[pii_text.Reading], file: str, where: Callable[[int], str]) -> None:
         """Records the items in the readings of one source; `where` names a position in the source."""
-        for place in self._places(readings):
-            self._findings.add(place.item, file, where(place.start))
+        for place in self.places(readings):
+            self.add(place.item, file, where(place.start))
+
+    def add(self, item: pii_policy.Item, file: str, where: str) -> None:
+        self._findings.add(item, file, where)
 
     def search_plain(self, text: str, file: str, where: str) -> None:
         self.search([pii_text.Reading.of(text)], file, lambda _: where)
@@ -188,7 +200,7 @@ class _Scan:
     def masked(self, name: str) -> str:
         """Returns the name of a file, folder or part without the values that are found in it."""
         spans: list[tuple[int, int]] = []
-        for place in self._places([pii_text.Reading.of(name)]):
+        for place in self.places([pii_text.Reading.of(name)]):
             if spans and place.start < spans[-1][1]:
                 spans[-1] = (spans[-1][0], max(spans[-1][1], place.end))
             else:
@@ -219,7 +231,8 @@ class _Scan:
             "result": result,
         }
 
-    def _places(self, readings: Iterable[pii_text.Reading]) -> list[pii_text.Place]:
+    def places(self, readings: Iterable[pii_text.Reading]) -> list[pii_text.Place]:
+        """Returns the places of the items that the matrix does not allow."""
         places = pii_text.find_places(self._policy, readings)
         return [place for place in places if pii_policy.action(place.item, self._classification) != "allow"]
 
@@ -305,13 +318,14 @@ def _check_content(scan: _Scan, data: bytes, suffix: str, file: str, where: str)
         return False
 
     def named(position: int) -> str:
-        return where or f"line {text.count(chr(10), 0, position) + 1}"
+        return where or pii_text.line_at(text, position)
 
     reading, embedded = pii_text.split_embedded(text)
     is_markup = suffix in _MARKUP or _MARKUP_START.match(text)
     pictures = pii_drawings.drawings(reading, text) if is_markup else []
     readings = (pii_text.markup_readings if is_markup else pii_text.text_readings)(reading)
-    scan.search(itertools.chain(readings, *(picture.joined for picture in pictures)), file, named)
+    if suffix not in _MARKDOWN or not _check_markdown(scan, text, readings, file):
+        scan.search(itertools.chain(readings, *(picture.joined for picture in pictures)), file, named)
     for picture in pictures:
         if picture.is_outline:
             scan.miss(file, where if suffix == ".svg" else named(picture.start), _OUTLINE)
@@ -326,6 +340,37 @@ def _check_content(scan: _Scan, data: bytes, suffix: str, file: str, where: str)
             _check_content(scan, inner.data, kind, file, inner_where)
     # The title of a picture of shapes says nothing about its words.
     return suffix != ".svg" or not any(picture.is_outline for picture in pictures)
+
+
+def _check_markdown(scan: _Scan, source: str, readings: Iterable[pii_text.Reading], file: str) -> bool:
+    """Checks what Pandoc reads in Markdown, and what it shows nowhere, and returns whether Pandoc could read it."""
+    try:
+        page = pii_markdown.Page(kami_ko.pandoc(kami_ko.find_kami_ko(scan.export_tools)), source)
+    except (FileNotFoundError, kami_ko.KamiKoError, ValueError) as exc:
+        reason = f"read without Pandoc, so a phrase with signs of Markdown in it can be missed: {exc}"
+        scan.miss(file, "", scan.masked(reason))
+        return False
+    parts: list[tuple[int, pii_text.Place]] = []
+    for number, unit in enumerate(page.units):
+        ways = unit.readings()
+        if unit.kind in ("code", "html", "tex"):
+            ways += pii_text.text_readings(ways[0])
+        parts += [(number, place) for place in scan.places(ways) if place.start < place.end]
+    written = scan.places(readings)
+    page.locate(
+        ((number, place.start, place.end) for number, place in parts), ((place.start, place.end) for place in written)
+    )
+    found = [place for place in written if not page.ends_of((place.start, place.end))]
+    known = {place.item.id for place in found}
+    for number, place in parts:
+        span = page.span_of(number, place.start, place.end)
+        if span:
+            found.append(pii_text.Place(place.item, (span,)))
+        elif page.units[number].kind not in pii_markdown.FOLLOWING and place.item.id not in known:
+            scan.add(place.item, file, page.line_of(number, place.start, place.end))
+    for place in pii_text.united_places(found):
+        scan.add(place.item, file, page.line(place.start))
+    return True
 
 
 def _check_office(scan: _Scan, data: bytes, file: str) -> bool:

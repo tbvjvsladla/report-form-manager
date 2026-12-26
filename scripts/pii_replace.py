@@ -36,7 +36,7 @@ _Edit = tuple[int, int, str]  # Start and end in a text, and what takes the plac
 _Encode = Callable[[str], str]
 
 _MERMAID_SIGNS = re.compile(r"""[\[\](){}<>|"*~&\\:;]""")
-_PRIVATE = 0xE000  # The first character that Unicode leaves without a meaning; it is as narrow as a sign.
+_PRIVATE = 0xE000  # Signs are shifted into the private characters, which start here and have no meaning.
 _NOT_IN_FILE_NAMES = re.compile(r'[/\\:*?"<>|\x00-\x1f\x7f]')
 _CODE_FIELDS = ("code", "source")  # In the spec of a drawn code block and in facts.json.
 # A phrase in the address of a link is found only after the text of the link is replaced.
@@ -74,7 +74,7 @@ class Replacer:
         """
         self.found = found
         self.left = pii_scan.Findings()
-        self.changed: dict[str, None] = {}  # A dict keeps the order.
+        self.changed: dict[str, None] = {}
         self._mermaid_drawings: dict[str, str] = {}  # Each picture as it was, with the new one.
         self._policy = policy
         self._classification = classification
@@ -215,10 +215,8 @@ class Replacer:
             if name != _file_of(path):
                 yield pii_markdown.Change(number, unit.text.index(path), len(unit.text.rstrip()), name, is_written=True)
             return
-        reading = pii_text.Reading.of(unit.text)
-        if unit.kind not in pii_markdown.SHOWN:
-            reading, _ = pii_text.split_embedded(unit.text)
         if unit.kind == "html":
+            reading, _ = pii_text.split_embedded(unit.text)
             places = self._chosen(pii_text.markup_readings(reading), pii_text.block_borders(reading))
             for (start, end, new), item in self._markup_edits(unit.text, reading, places):
                 yield pii_markdown.Change(number, start, end, new, is_written=True, item=item)
@@ -226,13 +224,7 @@ class Replacer:
             for place, new in self._mermaid(unit.text, lambda place: f"{page.lines(place)} of {file}"):
                 yield pii_markdown.Change(number, *_span(place), new, is_written=True, item=place.item)
         else:
-            readings = list(pii_text.plain_readings(reading))
-            if unit.label:  # "password: ..." needs the name of the field, which stays.
-                label = [0] * len(unit.label)
-                readings.append(
-                    pii_text.Reading(unit.label + reading.text, [*label, *reading.starts], [*label, *reading.ends])
-                )
-            for place in self._chosen(readings, None if unit.kind in ("code", "tex") else ()):
+            for place in self._chosen(unit.readings(), None if unit.kind in ("code", "tex") else ()):
                 if place.start < place.end:
                     yield pii_markdown.Change(number, *_span(place), self._new(place), item=place.item)
 
@@ -356,29 +348,25 @@ class Replacer:
             if number == 0:
                 over = pii_text.find_over_borders(self._reported, pii_text.markup_readings(reading), borders)
                 for item, position in self._rests(next(pii_text.markup_readings(reading)), over, places):
-                    self.left.add(item, file, _line(source, position))
+                    self.left.add(item, file, pii_text.line_at(source, position))
             if not places:
                 break
             for place in places:
-                self._record(place.item, file, _line(source, place.start))
+                self._record(place.item, file, pii_text.line_at(source, place.start))
             source = pii_markdown.edited(source, [edit for edit, _ in self._markup_edits(source, reading, places)])
         return source
 
     def _markup_edits(
         self, source: str, reading: pii_text.Reading, places: Iterable[pii_text.Place]
-    ) -> list[tuple[_Edit, pii_policy.Item | None]]:
+    ) -> list[tuple[_Edit, pii_policy.Item]]:
         """Returns the edits of HTML or SVG for some places, with the item that each one replaces."""
         pairs = pii_text.tag_pairs(reading)
         tags = _Tags(source)
-        edits: list[tuple[_Edit, pii_policy.Item | None]] = []
+        edits: list[tuple[_Edit, pii_policy.Item]] = []
         for place in places:
             encode = tags.encoder(place.start) or (lambda new: html.escape(new, quote=False))
-            edits += self._with_pairs(source, place, pairs, encode)
-        kept: list[tuple[_Edit, pii_policy.Item | None]] = []
-        for edit, item in sorted(edits, key=lambda entry: entry[0]):
-            if not kept or kept[-1][0][1] <= edit[0]:  # The next pass finds what overlaps.
-                kept.append((edit, item))
-        return kept
+            edits.append((self._with_pairs(source, place, pairs, encode), place.item))
+        return edits
 
     def _with_drawings(self, source: str, file: str) -> str:
         """Replaces what is inside the generated pictures and the data addresses of a text."""
@@ -586,8 +574,8 @@ class Replacer:
 
     def _with_pairs(
         self, source: str, place: pii_text.Place, pairs: Sequence[tuple[_Span, _Span]], encode: _Encode
-    ) -> Iterator[tuple[_Edit, pii_policy.Item | None]]:
-        """Yields the edits for one place in HTML, so that no tag loses the one it belongs to.
+    ) -> _Edit:
+        """Returns the edit for one place in HTML, so that no tag loses the one it belongs to.
 
         A tag inside the place whose partner is outside stays: "<b>A</b>B" becomes "<b>[AB]</b>".
         """
@@ -602,7 +590,7 @@ class Replacer:
         if openers and closers:
             # "<i>A</i><s>B C</s>" cannot hold the new text on both sides. It goes to the second pair.
             before, after = after + before, ""
-        yield (place.start, place.end, f"{before}{encode(self._new(place))}{after}"), place.item
+        return place.start, place.end, f"{before}{encode(self._new(place))}{after}"
 
 
 def read_text(path: Path) -> str:
@@ -631,10 +619,6 @@ def _joined(texts: Sequence[str]) -> tuple[pii_text.Reading, list[int], list[int
     starts = [0, *itertools.accumulate(len(text) + len(pii_text.BREAK) for text in texts)][:-1]
     borders = [side for start in starts[1:] for side in (start - 1, start)]
     return pii_text.Reading.of(pii_text.BREAK.join(texts)), borders, starts
-
-
-def _line(text: str, position: int) -> str:
-    return f"line {text.count(chr(10), 0, position) + 1}"
 
 
 def _stand_in(replacement: str) -> str:
